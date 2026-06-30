@@ -7,19 +7,19 @@ import os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    datefmt="%H:%M:%S",
+    level=logging.INFO,                                             # 日志级别: DEBUG / INFO / WARNING / ERROR
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",    # 日志格式: 时间 [级别] 模块名: 消息
+    datefmt="%H:%M:%S",                                             # 时间格式: 时:分:秒
 )
 
 # --- 项目根目录 ---
-PROJECT_DIR: str = os.path.dirname(os.path.abspath(__file__))
+PROJECT_DIR: str = os.path.dirname(os.path.abspath(__file__))       # 项目根目录绝对路径
 
 # --- 数据源配置 ---
 SOURCES: dict = {
     "mycomic": {
-        "name": "MYCOMIC",
-        "enabled": True,
+        "name": "MYCOMIC",          # 显示名称
+        "enabled": True,            # 是否启用该数据源
     },
     "komiic": {
         "name": "KOMIIC",
@@ -28,34 +28,35 @@ SOURCES: dict = {
 }
 
 # --- 运行模式 ---
-MODE: str = "gui"
-DEFAULT_SOURCE: str = "mycomic"
-DEFAULT_KEYWORD: str = ""
+MODE: str = "gui"                       # 运行模式: gui (图形界面)
+DEFAULT_SOURCE: str = "mycomic"         # 默认选中的数据源
+DEFAULT_KEYWORD: str = ""               # 启动时预填的搜索关键词, 空字符串表示不预填
 
 # --- 存储路径 ---
-DATA_DIR: str = os.path.join(PROJECT_DIR, "data")
-RESOURCE_DIR: str = os.path.join(PROJECT_DIR, "resource")
+DATA_DIR: str = os.path.join(PROJECT_DIR, "data")               # 下载数据存放目录 (漫画图片 + info.json)
+RESOURCE_DIR: str = os.path.join(PROJECT_DIR, "resource")       # 资源目录
+COOKIE_DIR: str = os.path.join(RESOURCE_DIR, "cookie")          # Cookie 持久化存储目录
 
 # --- 请求配置 ---
-REQUEST_TIMEOUT: int = 15
-REQUEST_RETRY: int = 3
-USER_AGENT: str = (
+REQUEST_TIMEOUT: int = 15               # HTTP 请求超时时间 (秒)
+REQUEST_RETRY: int = 3                  # 请求失败最大重试次数
+USER_AGENT: str = (                     # 全局 User-Agent 请求头
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "
     "Chrome/136.0.0.0 Safari/537.36"
 )
 
 # --- GUI 配置 ---
-WINDOW_TITLE: str = "EnjoyRead - 漫画阅读器"
-WINDOW_WIDTH: int = 1200
-WINDOW_HEIGHT: int = 800
-ITEMS_PER_ROW: int = 5
+WINDOW_TITLE: str = "EnjoyRead - 漫画阅读器"     # 窗口标题
+WINDOW_WIDTH: int = 1200                         # 窗口默认宽度 (像素)
+WINDOW_HEIGHT: int = 800                         # 窗口默认高度 (像素)
+ITEMS_PER_ROW: int = 5                           # 搜索结果/首页每行卡片数
 
 # --- 阅读器配置 ---
-PRELOAD_PAGES: int = 30
+PRELOAD_PAGES: int = 30             # 阅读器预加载页数 (前后各预加载 N 页)
 
 # --- 下载配置 ---
-DOWNLOAD_CONCURRENCY: int = 4
+DOWNLOAD_CONCURRENCY: int = 4       # 图片下载并发数 (同时下载的图片数量)
 
 
 def main() -> None:

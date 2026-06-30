@@ -6,6 +6,7 @@ import logging
 import os
 import queue
 import threading
+import time
 from io import BytesIO
 from tkinter import Tk, Frame, Entry, Label, Canvas, Scrollbar, messagebox, StringVar, Button
 from tkinter import ttk
@@ -22,6 +23,7 @@ from core.komiic.komiic_spider import KomiicSpider, QuotaExceededError
 from models.comic_item import ComicItem
 from models.comic_detail import ComicDetail, ChapterItem
 from store.data_saver import DataSaver
+from store.cookie_manager import CookieManager
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -153,6 +155,7 @@ class MainWindow:
 
         self._manager: SpiderManager = SpiderManager()
         self._data_saver: DataSaver = DataSaver(resource_dir=start.RESOURCE_DIR, data_dir=start.DATA_DIR)
+        self._cookie_manager: CookieManager = CookieManager(cookie_dir=start.COOKIE_DIR)
 
         self._cover_cache: Dict[str, ImageTk.PhotoImage] = {}
         self._local_cover_cache: Dict[str, ImageTk.PhotoImage] = {}
@@ -206,7 +209,8 @@ class MainWindow:
                 timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT))
         if start.SOURCES.get("komiic", {}).get("enabled", False):
             self._manager.register(KomiicSpider(
-                timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT))
+                timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT,
+                cookie_manager=self._cookie_manager))
 
     # ==================== 顶部栏 ====================
 
@@ -296,10 +300,71 @@ class MainWindow:
         self._current_page = "config"
         self._set_nav_active("config")
         self._clear_content()
-        Label(self._content, text="我的配置", font=("Microsoft YaHei UI", 16, "bold"),
-              bg=COLORS["bg"], fg=COLORS["text"]).pack(pady=(60, 8))
-        Label(self._content, text="配置功能即将上线", font=("Microsoft YaHei UI", 11),
-              bg=COLORS["bg"], fg=COLORS["text_secondary"]).pack()
+
+        Label(self._content, text="Cookie 管理", font=("Microsoft YaHei UI", 16, "bold"),
+              bg=COLORS["bg"], fg=COLORS["text"]).pack(pady=(40, 4))
+        Label(self._content, text="粘贴浏览器中的完整 Cookie 字符串", font=("Microsoft YaHei UI", 11),
+              bg=COLORS["bg"], fg=COLORS["text_secondary"]).pack(pady=(0, 20))
+
+        cookies_data = self._cookie_manager.all_cookies()
+        if cookies_data:
+            for source, info in cookies_data.items():
+                self._build_cookie_row(source, info)
+        else:
+            Label(self._content, text="暂无 cookie 配置", font=("Microsoft YaHei UI", 11),
+                  bg=COLORS["bg"], fg=COLORS["text_secondary"]).pack(pady=20)
+
+    def _build_cookie_row(self, source: str, info: dict) -> None:
+        row = Frame(self._content, bg=COLORS["card_bg"], padx=16, pady=12)
+        row.pack(fill="x", padx=40, pady=(0, 12))
+
+        name = info.get("name", source)
+        cookie_val = info.get("cookie", "")
+        checked_at = info.get("checked_at", "")
+
+        left = Frame(row, bg=COLORS["card_bg"])
+        left.pack(side="left", fill="both", expand=True)
+
+        Label(left, text=name, font=("Microsoft YaHei UI", 12, "bold"),
+              bg=COLORS["card_bg"], fg=COLORS["text"]).pack(anchor="w")
+        Label(left, text=info.get("website", ""), font=("Microsoft YaHei UI", 9),
+              bg=COLORS["card_bg"], fg=COLORS["text_secondary"]).pack(anchor="w")
+
+        status_text = "已设置" if cookie_val else "未设置"
+        status_color = COLORS["success"] if cookie_val else COLORS["text_secondary"]
+        if checked_at:
+            status_text += f" · 验证于 {checked_at}"
+        Label(left, text=status_text, font=("Microsoft YaHei UI", 9),
+              bg=COLORS["card_bg"], fg=status_color).pack(anchor="w", pady=(4, 0))
+
+        right = Frame(row, bg=COLORS["card_bg"])
+        right.pack(side="right")
+
+        entry_frame = Frame(right, bg=COLORS["border"], padx=1, pady=1)
+        entry_frame.pack(side="left", padx=(0, 8))
+        entry_inner = Frame(entry_frame, bg="#FFFFFF")
+        entry_inner.pack(fill="both", expand=True)
+
+        self._config_cookie_entry = Entry(entry_inner, width=50, relief="flat",
+                                          font=("Microsoft YaHei UI", 9),
+                                          bg="#FFFFFF", fg=COLORS["text"])
+        self._config_cookie_entry.pack(padx=8, pady=4)
+        if cookie_val:
+            self._config_cookie_entry.insert(0, cookie_val)
+
+        RoundedButton(right, text="保存", command=lambda s=source: self._on_save_cookie(s),
+                      width=56, height=28, radius=6, bg=COLORS["accent"], fg="#FFFFFF",
+                      hover_bg=COLORS["accent_hover"], font=("Microsoft YaHei UI", 9)).pack(side="left")
+
+    def _on_save_cookie(self, source: str) -> None:
+        cookie = self._config_cookie_entry.get().strip()
+        if cookie:
+            self._cookie_manager.set_cookie(source, cookie)
+            messagebox.showinfo("成功", f"{source} cookie 已保存")
+        else:
+            self._cookie_manager.clear_cookie(source)
+            messagebox.showinfo("成功", f"{source} cookie 已清空")
+        self._on_nav_config()
 
     def _on_back(self) -> None:
         if self._current_view == "reader":
@@ -636,7 +701,6 @@ class MainWindow:
     # ==================== 漫画详情 ====================
 
     def _on_select_comic(self, item: ComicItem) -> None:
-        self._current_source = item.source
         self._clear_content()
         Label(self._content, text="加载中...", bg=COLORS["bg"], fg=COLORS["text_secondary"],
               font=("Microsoft YaHei UI", 14)).pack(expand=True)
@@ -662,6 +726,7 @@ class MainWindow:
     def _show_detail_view(self, detail: ComicDetail) -> None:
         self._clear_content()
         self._current_detail = detail
+        self._current_source = detail.source
         self._chapter_list = detail.chapters
         self._download_select_mode = False
         self._selected_chapters.clear()
@@ -903,15 +968,11 @@ class MainWindow:
 
     def _reader_load_thread(self, chapter: ChapterItem, idx: int) -> None:
         try:
-            if self._is_local_detail:
-                urls = self._load_local_chapter_images(chapter.chapter_id)
-                if not urls and chapter.url:
-                    urls = self._manager.get_chapter_images(self._current_source, chapter.chapter_id,
-                                                            chapter_title=chapter.title)
-            else:
+            comic_title = self._current_detail.title if self._current_detail else ""
+            urls = self._load_chapter_images_local(self._current_source, comic_title, chapter.title)
+            if not urls:
                 urls = self._manager.get_chapter_images(self._current_source, chapter.chapter_id,
-                                                        self._current_detail.title if self._current_detail else "",
-                                                        chapter.title)
+                                                        comic_title, chapter.title)
             self._root.after(0, lambda: self._init_reader(urls, chapter.title, idx))
         except QuotaExceededError as e:
             msg = f"日图片配额已用完（{e.current}/{e.limit}页），请明天再试。"
@@ -921,12 +982,15 @@ class MainWindow:
             logger.error(msg)
             self._root.after(0, lambda m=msg: messagebox.showerror("错误", m))
 
-    def _load_local_chapter_images(self, chapter_title: str) -> List[str]:
-        chapter_dir = os.path.join(start.DATA_DIR, self._local_comic_source, self._local_comic_title, chapter_title)
+    def _load_chapter_images_local(self, source: str, comic_title: str, chapter_title: str) -> List[str]:
+        chapter_dir = os.path.join(start.DATA_DIR, source, comic_title, chapter_title)
         if not os.path.isdir(chapter_dir):
             return []
-        return [os.path.join(chapter_dir, f) for f in sorted(os.listdir(chapter_dir))
-                if f.lower().endswith((".jpg", ".png", ".webp"))]
+        files = [os.path.join(chapter_dir, f) for f in sorted(os.listdir(chapter_dir))
+                 if f.lower().endswith((".jpg", ".png", ".webp"))]
+        if files:
+            logger.info(f"[{comic_title}] [{chapter_title}] 从本地提取到{len(files)}张漫画图片")
+        return files
 
     def _init_reader(self, urls: List[str], title: str, chapter_idx: int) -> None:
         if not urls:
@@ -1136,7 +1200,7 @@ class MainWindow:
     def _download_reader_image(self, index: int) -> None:
         try:
             url = self._vs_image_urls[index]
-            if self._is_local_detail and os.path.isfile(url):
+            if os.path.isfile(url):
                 with open(url, "rb") as f:
                     data = f.read()
             else:
@@ -1208,16 +1272,16 @@ class MainWindow:
 
     def _reader_next_thread(self, chapter: ChapterItem, idx: int) -> None:
         try:
-            if self._is_local_detail:
-                urls = self._load_local_chapter_images(chapter.chapter_id)
-                if not urls and chapter.url:
-                    urls = self._manager.get_chapter_images(self._current_source, chapter.chapter_id,
-                                                            chapter_title=chapter.title)
-            else:
+            comic_title = self._current_detail.title if self._current_detail else ""
+            urls = self._load_chapter_images_local(self._current_source, comic_title, chapter.title)
+            if not urls:
                 urls = self._manager.get_chapter_images(self._current_source, chapter.chapter_id,
-                                                        self._current_detail.title if self._current_detail else "",
-                                                        chapter.title)
+                                                        comic_title, chapter.title)
             self._root.after(0, lambda: self._append_chapter_vs(urls, chapter.title, idx))
+        except QuotaExceededError as e:
+            msg = f"日图片配额已用完（{e.current}/{e.limit}页），请明天再试。"
+            self._root.after(0, lambda m=msg: messagebox.showwarning("配额超限", m))
+            self._vs_next_loading = False
         except Exception as e:
             logger.debug(f"预加载下一章失败: {e}")
             self._vs_next_loading = False
@@ -1314,9 +1378,13 @@ class MainWindow:
                 logger.info(f"《{title}》-{ch.title} 开始下载 (共{len(urls)}页) [进度: {i + 1 - skipped}/{total - skipped}]")
                 image_bytes = asyncio.run(
                     self._download_images_async(urls, title, ch.title))
+                if not image_bytes:
+                    logger.error(f"《{title}》-{ch.title} 所有图片下载失败")
+                    failed += 1
+                    continue
                 self._data_saver.save_chapter_images(source, title, ch.title, image_bytes)
                 success += 1
-                logger.info(f"《{title}》-{ch.title} 下载完成 ({len(urls)}/{len(urls)}页)")
+                logger.info(f"《{title}》-{ch.title} 下载完成 ({len(image_bytes)}/{len(urls)}页)")
             except QuotaExceededError as e:
                 msg = f"配额超限（{e.current}/{e.limit}页），请明天再试。"
                 self._root.after(0, lambda m=msg: messagebox.showwarning("配额超限", m))
@@ -1331,17 +1399,35 @@ class MainWindow:
             "下载完成", f"成功: {success}\n失败: {failed}\n跳过: {skipped}"))
 
     async def _download_images_async(self, urls: List[str], title: str, ch_title: str) -> List[bytes]:
-        sem = asyncio.Semaphore(start.DOWNLOAD_CONCURRENCY)
+        import asyncio as _asyncio
+        sem = _asyncio.Semaphore(start.DOWNLOAD_CONCURRENCY)
+        results: List[Tuple[int, bytes]] = []
+        errors: List[int] = []
 
-        async def _download_one(idx: int, url: str) -> Tuple[int, bytes]:
-            async with sem:
-                loop = asyncio.get_running_loop()
-                resp = await loop.run_in_executor(None, self._fetch_image, url)
-                logger.info(f"{title}-{ch_title}-p{idx + 1}")
-                return idx, resp.content
+        async def _download_one(idx: int, url: str) -> None:
+            for retry in range(start.REQUEST_RETRY):
+                try:
+                    async with sem:
+                        loop = _asyncio.get_running_loop()
+                        resp = await loop.run_in_executor(None, self._fetch_image, url)
+                    logger.info(f"{title}-{ch_title}-p{idx + 1}")
+                    results.append((idx, resp.content))
+                    return
+                except Exception as e:
+                    status = getattr(getattr(e, 'response', None), 'status_code', None)
+                    if status in (429, 401) and retry < start.REQUEST_RETRY - 1:
+                        delay = (retry + 1) * 3
+                        logger.warning(f"{title}-{ch_title}-p{idx + 1} {status}错误, {delay}秒后重试(第{retry+1}次)")
+                        await _asyncio.sleep(delay)
+                    else:
+                        logger.warning(f"{title}-{ch_title}-p{idx + 1} 下载失败: {e}")
+                        errors.append(idx)
+                        break
 
         tasks = [_download_one(i, url) for i, url in enumerate(urls)]
-        results = await asyncio.gather(*tasks)
+        await _asyncio.gather(*tasks)
+        if errors:
+            logger.warning(f"{title}-{ch_title} 共{len(errors)}张图片下载失败: 页码{errors}")
         results.sort(key=lambda x: x[0])
         return [r[1] for r in results]
 
@@ -1374,12 +1460,25 @@ class MainWindow:
         spider = self._manager.get(self._current_source)
         if spider:
             headers.update(spider.get_image_headers(url))
-        if "komiic.com" in url:
-            resp = std_requests.get(url, headers=headers, timeout=start.REQUEST_TIMEOUT)
-        else:
-            resp = cf_requests.get(url, headers=headers, timeout=start.REQUEST_TIMEOUT, impersonate="chrome120")
-        resp.raise_for_status()
-        return resp
+        session = spider.get_http_session() if spider else None
+        for attempt in range(start.REQUEST_RETRY):
+            try:
+                if "komiic.com" in url and session is not None:
+                    resp = session.get(url, headers=headers, timeout=start.REQUEST_TIMEOUT)
+                elif "komiic.com" in url:
+                    resp = std_requests.get(url, headers=headers, timeout=start.REQUEST_TIMEOUT)
+                else:
+                    resp = cf_requests.get(url, headers=headers, timeout=start.REQUEST_TIMEOUT, impersonate="chrome120")
+                resp.raise_for_status()
+                return resp
+            except Exception as e:
+                status = getattr(getattr(e, 'response', None), 'status_code', None)
+                if status in (429, 401) and attempt < start.REQUEST_RETRY - 1:
+                    delay = (attempt + 1) * 2
+                    logger.warning(f"{status}错误, {delay}秒后重试: {url[-40:]}")
+                    time.sleep(delay)
+                else:
+                    raise
 
     # ==================== 后台队列 ====================
 
@@ -1423,11 +1522,14 @@ class MainWindow:
         canvas.bind("<Configure>", _on_resize)
 
         def _on_wheel(e, c=canvas):
-            if e.delta > 0 and c.yview()[0] <= 0:
-                return
-            if e.delta < 0 and c.yview()[1] >= 1.0:
-                return
-            c.yview_scroll(int(-1 * (e.delta / 120)), "units")
+            try:
+                if e.delta > 0 and c.yview()[0] <= 0:
+                    return
+                if e.delta < 0 and c.yview()[1] >= 1.0:
+                    return
+                c.yview_scroll(int(-1 * (e.delta / 120)), "units")
+            except Exception:
+                pass
         canvas.bind_all("<MouseWheel>", _on_wheel)
         return canvas, inner, inner_id
 

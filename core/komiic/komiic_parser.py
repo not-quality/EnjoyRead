@@ -156,5 +156,5 @@ class KomiicParser:
                 urls.append(url)
 
         prefix = f"[{comic_title}] [{chapter_title}] " if comic_title else ""
-        logger.info(f"{prefix}提取到{len(urls)}张漫画图片")
+        logger.info(f"{prefix}从网络提取到{len(urls)}张漫画图片")
         return urls, ticket_map

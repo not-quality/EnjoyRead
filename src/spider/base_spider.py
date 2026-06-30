@@ -1,7 +1,7 @@
 """爬虫抽象基类"""
 
 from abc import ABC, abstractmethod
-from typing import Dict, List
+from typing import Dict, List, Optional, Any
 
 from models.comic_item import ComicItem
 from models.comic_detail import ComicDetail
@@ -25,6 +25,10 @@ class BaseSpider(ABC):
     def get_image_headers(self, url: str) -> Dict[str, str]:
         """获取图片URL对应的自定义请求头（如ticket认证），默认无"""
         return {}
+
+    def get_http_session(self) -> Optional[Any]:
+        """返回 spider 的 HTTP session（带 cookie），用于图片请求。默认 None"""
+        return None
 
     @property
     @abstractmethod

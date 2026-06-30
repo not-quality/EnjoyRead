@@ -5,10 +5,11 @@
 EnjoyRead 是一个多源漫画爬虫阅读器，支持从多个漫画网站获取数据并在线浏览，支持多选下载章节漫画图片到本地。
 
 已接入数据源：
+
 | 源 | 架构 | 数据获取方式 |
 |----|------|-------------|
 | **MYCOMIC** | SSR 服务端渲染 | HTML 解析 (BeautifulSoup)，Cloudflare 绕过 (curl_cffi) |
-| **KOMIIC** | SPA 前后端分离 | GraphQL API + Ticket 图片鉴权 |
+| **KOMIIC** | SPA 前后端分离 | GraphQL API + Ticket 图片鉴权 + Cookie 登录 |
 
 ---
 
@@ -21,25 +22,28 @@ EnjoyRead/
 ├── start.py                    # 项目配置与程序入口
 ├── Readme.md                   # 项目文档
 │
-├── data/                       # 下载数据目录
+├── data/                       # 下载数据目录 (.gitignore)
 │   └── {source_name}/          # 按来源分目录
 │       └── {comic_title}/      # 漫画名目录
 │           ├── info/
 │           │   ├── cover.jpg   # 封面图片
-│           │   └── info.json   # 漫画元数据
-│           └── {chapter}/      # 章节目录 (含 JPG 图片)
+│           │   └── info.json   # 漫画元数据 + 章节列表
+│           └── {chapter}/      # 章节目录 (含 JPG/PNG/WebP 图片)
 │
-├── resource/                   # 资源目录 (URL映射等，预留)
+├── resource/                   # 资源目录 (.gitignore)
+│   └── cookie/                 # Cookie 持久化存储
+│       └── cookies.json        # 各网站 Cookie 数据
 │
 ├── store/                      # 存储层
 │   ├── __init__.py
 │   ├── data_saver.py           # 数据/图片保存到 data/ 目录
+│   ├── cookie_manager.py       # Cookie 读写管理
 │   └── resource_manager.py     # 资源管理器 (预留)
 │
 ├── core/                       # 漫画源核心模块
 │   ├── komiic/
 │   │   ├── __init__.py
-│   │   ├── komiic_spider.py    # komiic GraphQL 爬虫
+│   │   ├── komiic_spider.py    # komiic GraphQL 爬虫 (支持 Cookie)
 │   │   └── komiic_parser.py    # komiic JSON 解析器
 │   └── mycomic/
 │       ├── __init__.py
@@ -61,7 +65,7 @@ EnjoyRead/
 │
 └── ui/                         # GUI 界面 (tkinter)
     ├── __init__.py
-    └── main_window.py          # 主窗口 (首页、搜索、详情、阅读器、下载)
+    └── main_window.py          # 主窗口 (首页、搜索、详情、阅读器、下载、Cookie管理)
 ```
 
 ### 核心接口设计
@@ -72,20 +76,27 @@ EnjoyRead/
 class BaseSpider(ABC):
     @abstractmethod
     def search(self, keyword: str) -> List[ComicItem]: ...
+        """搜索漫画"""
 
     @abstractmethod
-    def get_detail(self, comic_id: str) -> Optional[ComicDetail]: ...
+    def get_detail(self, comic_id: str) -> ComicDetail: ...
+        """获取漫画详情（含章节列表）"""
 
     @abstractmethod
-    def get_chapter_images(self, chapter_id: str) -> List[str]: ...
+    def get_chapter_images(self, chapter_id: str, comic_title: str = "",
+                           chapter_title: str = "") -> List[str]: ...
+        """获取章节图片URL列表"""
+
+    def get_image_headers(self, url: str) -> Dict[str, str]: ...
+        """图片请求附加头（如 komiic 的 x-image-ticket），默认 {}"""
+
+    def get_http_session(self) -> Optional[Any]: ...
+        """返回带 Cookie 的 HTTP Session（KomiicSpider 覆写），默认 None"""
 
     @property
     @abstractmethod
     def source_name(self) -> str: ...
-
-    def get_search_headers(self) -> Dict[str, str]: ...
-
-    def get_image_headers(self, url: str) -> Dict[str, str]: ...
+        """数据源名称"""
 ```
 
 #### 数据模型
@@ -110,11 +121,11 @@ class ComicDetail:
     author: str
     cover_url: str
     description: str
-    tags: list[str]
+    tags: List[str]
     country: str
     year: str
     status: str
-    chapters: list[ChapterItem]   # 从新到旧排序
+    chapters: List[ChapterItem]   # 从新到旧排序
     source: str
 ```
 
@@ -126,6 +137,33 @@ class ChapterItem:
     title: str
     url: str
 ```
+
+### Cookie 管理
+
+`resource/cookie/cookies.json` 持久化存储各网站的 Cookie，结构如下：
+
+```json
+{
+  "komiic": {
+    "website": "https://komiic.com",
+    "name": "KOMIIC",
+    "cookie": "komiic-access-token=eyJ...",
+    "checked_at": "2026-07-01 12:00:00"
+  }
+}
+```
+
+运行逻辑：
+```
+启动 → 读 cookies.json
+  ├─ komiic cookie 有值 → 附到 requests.Session（GraphQL + 图片请求均带 Cookie）
+  └─ komiic cookie 为空 → 无 Cookie 请求（受限配额模式）
+
+GraphQL 返回 errors 或图片返回 401
+  └─ 自动清空 cookie，回退无 Cookie 模式重试
+```
+
+Komiic 的 `access-token` (JWT) 有效期 **24 小时**，过期后需在「我的配置」页面重新填入。
 
 ### 数据流
 
@@ -144,22 +182,21 @@ SpiderManager.search(source, keyword)
 SpiderManager.get_detail(source, comic_id)
     │
     ├── Spider.get_detail() → ComicDetail (含章节列表)
-    ├── GUI 展示详情 + 章节按钮 (已下载章节淡绿标记)
-    └── 支持批量选择下载模式
+    ├── GUI 展示详情 + 章节按钮 (已下载章节绿色标记)
+    └── 支持批量选择下载模式（全选/反选/多选）
           │
     [点击章节按钮]
           ▼
-SpiderManager.get_chapter_images(source, chapter_id)
-    │
-    ├── → List[str] (图片URL)
-    └── 虚拟滚动阅读器展示 (Canvas + 懒加载 + 预加载)
+优先从本地加载 → data/{source}/{title}/{chapter}/
+    ├── 本地有 → 虚拟滚动阅读器展示
+    └── 本地无 → Spider.get_chapter_images() 网络获取
           │
     [下载模式: 多选章节 → 确认]
           ▼
-异步并发下载 (asyncio + Semaphore, 并发数可配)
-    │
+异步并发下载 (asyncio + Semaphore, 4并发)
+    ├── 429/401 自动重试 (退避等待 2/4 秒 × 3次)
     ├── 逐章下载图片，输出进度日志
-    └── 保存到 data/{source}/{comic_title}/{chapter}/
+    └── 保存到 data/{source}/{title}/{chapter}/
 ```
 
 ### start.py 配置
@@ -173,24 +210,26 @@ MODE = "gui"
 DEFAULT_SOURCE = "mycomic"
 
 # --- 存储路径 ---
-DATA_DIR = os.path.join(PROJECT_DIR, "data")
-RESOURCE_DIR = os.path.join(PROJECT_DIR, "resource")
+DATA_DIR        # 下载数据: data/
+RESOURCE_DIR    # 资源目录: resource/
+COOKIE_DIR      # Cookie目录: resource/cookie/
 
 # --- 请求配置 ---
-REQUEST_TIMEOUT = 15
-REQUEST_RETRY = 3
+REQUEST_TIMEOUT = 15       # 请求超时(秒)
+REQUEST_RETRY = 3          # 请求重试次数
+USER_AGENT = "Chrome/136"  # 全局 User-Agent
 
 # --- GUI 配置 ---
 WINDOW_TITLE = "EnjoyRead - 漫画阅读器"
 WINDOW_WIDTH = 1200
 WINDOW_HEIGHT = 800
-ITEMS_PER_ROW = 5
+ITEMS_PER_ROW = 5           # 搜索结果每行卡片数
 
 # --- 阅读器 ---
-PRELOAD_PAGES = 30
+PRELOAD_PAGES = 30          # 预加载页数
 
 # --- 下载 ---
-DOWNLOAD_CONCURRENCY = 4
+DOWNLOAD_CONCURRENCY = 4    # 下载并发数
 ```
 
 ### 技术栈
@@ -203,23 +242,39 @@ DOWNLOAD_CONCURRENCY = 4
 | GUI 界面 | `tkinter` + 自定义圆角按钮 (`RoundedButton`) |
 | 数据模型 | `dataclasses` |
 | 日志 | `logging` |
-| 存储 | 文件系统 (JPG + JSON) |
+| 存储 | 文件系统 (JPG/PNG + JSON) |
 | 并发 | `threading` + `asyncio` (下载并发) |
 | 图片处理 | `Pillow` (PIL) |
+| Cookie 管理 | 本地 JSON 文件持久化 |
+
+### 关键特性
+
+- **虚拟滚动阅读器** — Canvas + 懒加载，支持上一章/下一章无缝衔接、自动预加载
+- **本地缓存优先** — 已下载的章节自动从本地读取，不消耗 API 配额
+- **请求重试退避** — 图片下载遇到 429 (限流) / 401 (未授权) 自动等待后重试
+- **空目录防护** — 下载失败不会产生空目录，`chapter_exists` 检查目录内是否有图片文件
+- **日志区分来源** — `从网络提取到 N 张漫画图片` vs `从本地提取到 N 张漫画图片`
 
 ---
 
 ## 使用方式
 
-1. 安装依赖: `pip install -r requirements.txt`
-2. 运行: `python start.py`
+1. 安装依赖：
+   ```bash
+   pip install requests curl_cffi beautifulsoup4 pillow
+   ```
+2. 运行：`python start.py`
 3. 选择数据源，输入关键词搜索漫画
-4. 点击漫画卡片查看详情和章节列表
-5. 点击章节进入阅读器 (支持虚拟滚动、上一章/下一章)
-6. 在详情页点击「下载选择」进入批量下载模式，使用 全选/反选 选择章节，点击「下载漫画」异步下载图片
+4. 点击漫画卡片查看详情和章节列表（绿色 = 已下载）
+5. 点击章节进入阅读器（支持虚拟滚动、上一章/下一章）
+6. 在详情页点击「下载选择」进入批量下载模式，使用 全选/反选 选择章节，点击「下载漫画」异步下载
+7. 在「我的配置」页面可粘贴 Komiic 的完整 Cookie 字符串以提升 API 配额（无 Cookie 约 300 页/天，有 Cookie 约 800 页/天）
 
 ## 扩展新漫画源
 
 1. 在 `core/` 下新建目录，创建 Spider 类 (继承 `BaseSpider`) 和 Parser 类
-2. 在 `spider_manager.py` 中注册新爬虫
-3. 在 `start.py` 的 `SOURCES` 中添加新源配置
+2. 实现 `search`、`get_detail`、`get_chapter_images` 三个抽象方法
+3. 如需 Cookie 支持，覆写 `get_http_session()` 返回带 Cookie 的 Session
+4. 如需图片鉴权，覆写 `get_image_headers()` 返回附加请求头
+5. 在 `ui/main_window.py` 的 `_setup_spiders` 中注册新爬虫
+6. 在 `start.py` 的 `SOURCES` 中添加新源配置

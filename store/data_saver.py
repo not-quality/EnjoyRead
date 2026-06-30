@@ -49,6 +49,9 @@ class DataSaver:
         Returns:
             保存的目录路径
         """
+        if not images:
+            logger.warning(f"章节无图片可保存: {title} - {chapter_title}")
+            return ""
         clean_source: str = self._sanitize(source)
         clean_title: str = self._sanitize(title)
         clean_chapter: str = self._sanitize(chapter_title)
@@ -70,8 +73,14 @@ class DataSaver:
             self._sanitize(chapter_title))
 
     def chapter_exists(self, source: str, title: str, chapter_title: str) -> bool:
-        """检查章节图片是否已下载"""
-        return os.path.isdir(self.chapter_dir(source, title, chapter_title))
+        """检查章节图片是否已下载（目录存在且有图片文件）"""
+        chapter_dir = self.chapter_dir(source, title, chapter_title)
+        if not os.path.isdir(chapter_dir):
+            return False
+        for f in os.listdir(chapter_dir):
+            if f.lower().endswith((".jpg", ".png", ".webp")):
+                return True
+        return False
 
     def chapter_meta_saved(self, source: str, title: str, chapter_title: str) -> bool:
         """检查章节元数据（名称+URL）是否已保存在 info.json 中"""

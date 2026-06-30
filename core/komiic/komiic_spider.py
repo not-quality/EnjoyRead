@@ -1,13 +1,14 @@
 """komiic.com 爬虫实现"""
 
 import logging
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import requests
 
 from src.spider.base_spider import BaseSpider
 from models.comic_item import ComicItem
 from models.comic_detail import ComicDetail
+from store.cookie_manager import CookieManager
 from .komiic_parser import KomiicParser
 
 logger: logging.Logger = logging.getLogger(__name__)
@@ -89,7 +90,8 @@ class KomiicSpider(BaseSpider):
 
     BASE_URL: str = "https://komiic.com"
 
-    def __init__(self, timeout: int = 15, retry: int = 3, user_agent: str = "") -> None:
+    def __init__(self, timeout: int = 15, retry: int = 3, user_agent: str = "",
+                 cookie_manager: Optional[CookieManager] = None) -> None:
         self._timeout: int = timeout
         self._retry: int = retry
         self._parser: KomiicParser = KomiicParser()
@@ -98,6 +100,8 @@ class KomiicSpider(BaseSpider):
             "AppleWebKit/537.36 (KHTML, like Gecko) "
             "Chrome/136.0.0.0 Safari/537.36"
         )
+        self._cookie_manager: Optional[CookieManager] = cookie_manager
+        self._cookie: str = ""
         self._session: requests.Session = requests.Session()
         self._session.headers.update({
             "User-Agent": self._ua,
@@ -106,10 +110,40 @@ class KomiicSpider(BaseSpider):
             "Content-Type": "application/json",
         })
         self._image_tickets: Dict[str, str] = {}
+        self._load_cookie()
 
     @property
     def source_name(self) -> str:
         return "komiic"
+
+    def get_http_session(self):
+        return self._session
+
+    def _load_cookie(self) -> None:
+        if self._cookie_manager is None:
+            return
+        cookie = self._cookie_manager.get_cookie("komiic")
+        if cookie:
+            self._cookie = cookie
+            self._attach_cookie()
+            logger.info("已加载 komiic cookie")
+
+    def _attach_cookie(self) -> None:
+        self._session.headers["Cookie"] = self._cookie
+
+    def _clear_cookie(self) -> None:
+        self._cookie = ""
+        self._session.headers.pop("Cookie", None)
+        if self._cookie_manager:
+            self._cookie_manager.clear_cookie("komiic")
+            logger.info("komiic cookie 已过期，已清空")
+
+    def _handle_cookie_expired(self) -> bool:
+        """cookie 过期时清除并返回 True"""
+        if self._cookie:
+            self._clear_cookie()
+            return True
+        return False
 
     def get_image_headers(self, url: str) -> Dict[str, str]:
         ticket: str | None = self._image_tickets.get(url)
@@ -196,12 +230,16 @@ class KomiicSpider(BaseSpider):
                                 current=int(ext.get("current", 0)),
                                 limit=int(ext.get("limit", 0)),
                             )
+                    if self._handle_cookie_expired():
+                        continue
                     error_msg: str = str(result["errors"])
                     raise requests.RequestException(f"GraphQL error: {error_msg}")
                 return result.get("data", {}) or {}
             except QuotaExceededError:
                 raise
             except requests.RequestException as e:
+                if self._handle_cookie_expired():
+                    continue
                 logger.warning(f"GraphQL请求失败(第{attempt+1}次): {operation_name} - {e}")
                 if attempt == self._retry - 1:
                     raise e

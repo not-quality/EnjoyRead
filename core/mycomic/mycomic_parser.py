@@ -77,7 +77,7 @@ class MycomicParser:
             if url not in images:
                 images.append(url)
         prefix = f"[{comic_title}] [{chapter_title}] " if comic_title else ""
-        logger.info(f"{prefix}提取到{len(images)}张漫画图片")
+        logger.info(f"{prefix}从网络提取到{len(images)}张漫画图片")
         return images
 
     def _extract_title(self, soup: BeautifulSoup) -> str:
