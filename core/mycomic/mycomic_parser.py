@@ -66,7 +66,7 @@ class MycomicParser:
             year=year, status=status, chapters=chapters, source="mycomic",
         )
 
-    def parse_chapter_images(self, html: str) -> List[str]:
+    def parse_chapter_images(self, html: str, comic_title: str = "", chapter_title: str = "") -> List[str]:
         """解析章节页 HTML，提取漫画图片URL列表（含懒加载的data-src）"""
         images: List[str] = []
         for match in re.finditer(
@@ -76,7 +76,8 @@ class MycomicParser:
             url: str = match.group(1)
             if url not in images:
                 images.append(url)
-        logger.info(f"提取到{len(images)}张漫画图片")
+        prefix = f"[{comic_title}] [{chapter_title}] " if comic_title else ""
+        logger.info(f"{prefix}提取到{len(images)}张漫画图片")
         return images
 
     def _extract_title(self, soup: BeautifulSoup) -> str:

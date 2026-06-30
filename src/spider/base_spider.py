@@ -19,7 +19,7 @@ class BaseSpider(ABC):
         """获取漫画详情（含章节列表）"""
 
     @abstractmethod
-    def get_chapter_images(self, chapter_id: str) -> List[str]:
+    def get_chapter_images(self, chapter_id: str, comic_title: str = "", chapter_title: str = "") -> List[str]:
         """获取章节的所有漫画图片URL列表"""
 
     def get_image_headers(self, url: str) -> Dict[str, str]:

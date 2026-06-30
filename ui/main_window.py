@@ -59,6 +59,8 @@ COLORS = {
     "nav_active_bg": "#4F8CFF",
     "nav_active_fg": "#FFFFFF",
     "nav_hover_bg": "#F0F4F8",
+    "shadow": "#D0D5DD",
+    "card_hover_fill": "#F3F4F6",
 }
 
 
@@ -112,7 +114,7 @@ class NavItem(Frame):
         self._active: bool = False
         self._label: Label = Label(
             self, text=text, bg=COLORS["nav_bg"], fg=COLORS["text"],
-            font=("Microsoft YaHei UI", 10, "bold"), anchor="w", padx=12, pady=6)
+            font=("Microsoft YaHei UI", 10, "bold"), anchor="center", padx=12, pady=6)
         self._label.pack(fill="x")
         self.bind("<Enter>", self._on_enter)
         self.bind("<Leave>", self._on_leave)
@@ -172,6 +174,9 @@ class MainWindow:
         self._download_select_mode: bool = False
         self._selected_chapters: set = set()
         self._chapter_card_refs: dict = {}
+        self._shadow_items: dict = {}
+        self._hovered_card: Optional[Canvas] = None
+        self._detail_cover_photo: Optional[ImageTk.PhotoImage] = None
 
         # 虚拟滚动阅读器状态
         self._reader_chapters: List[ChapterItem] = []
@@ -304,9 +309,36 @@ class MainWindow:
                 self._show_detail_view(self._current_detail)
             else:
                 self._show_home_view()
-        elif self._current_view in ("detail", "list"):
+        elif self._current_view == "detail":
+            if not self._is_local_detail and self._search_results:
+                self._current_view = "list"
+                self._show_comic_list(self._search_results)
+            else:
+                self._current_view = "search"
+                self._show_home_view()
+        elif self._current_view == "list":
             self._current_view = "search"
             self._show_home_view()
+
+    # ==================== 圆角绘制 ====================
+
+    @staticmethod
+    def _draw_rounded_box(canvas: Canvas, w: int, h: int, r: int,
+                          fill: str, border: str, border_width: int = 1) -> None:
+        bw = border_width
+        MainWindow._draw_rr(canvas, 0, 0, w, h, r, border, border)
+        MainWindow._draw_rr(canvas, bw, bw, w - bw, h - bw, max(0, r - bw), fill, fill)
+
+    @staticmethod
+    def _draw_rr(canvas: Canvas, x1: int, y1: int, x2: int, y2: int,
+                 r: int, fill: str, outline: str) -> None:
+        d = r * 2
+        canvas.create_arc(x1, y1, x1 + d, y1 + d, start=90, extent=90, fill=fill, outline=outline)
+        canvas.create_arc(x2 - d, y1, x2, y1 + d, start=0, extent=90, fill=fill, outline=outline)
+        canvas.create_arc(x1, y2 - d, x1 + d, y2, start=180, extent=90, fill=fill, outline=outline)
+        canvas.create_arc(x2 - d, y2 - d, x2, y2, start=270, extent=90, fill=fill, outline=outline)
+        canvas.create_rectangle(x1 + r, y1, x2 - r, y2, fill=fill, outline=outline)
+        canvas.create_rectangle(x1, y1 + r, x2, y2 - r, fill=fill, outline=outline)
 
     # ==================== 首页（本地漫画） ====================
 
@@ -323,6 +355,7 @@ class MainWindow:
             return
 
         canvas, inner, inner_id = self._make_scrollable_canvas(self._content)
+        HCARD_W, HCARD_H = 160, 200
         for source in source_dirs:
             source_path = os.path.join(start.DATA_DIR, source)
             titles = sorted([t for t in os.listdir(source_path) if os.path.isdir(os.path.join(source_path, t))])
@@ -330,46 +363,122 @@ class MainWindow:
                 continue
             Label(inner, text=f"[{source.upper()}]", bg=COLORS["bg"], fg=COLORS["accent"],
                   font=("Microsoft YaHei UI", 11, "bold"), anchor="w").pack(padx=16, pady=(10, 4))
-            # 固定宽度容器居中，卡片在内部左对齐
-            grid_width = start.ITEMS_PER_ROW * (160 + 8)  # 卡片宽 + 间距
-            grid_container = Frame(inner, bg=COLORS["bg"], width=grid_width)
-            grid_container.pack(anchor="w", pady=4)
-            row_frame: Optional[Frame] = None
+            box_width = start.ITEMS_PER_ROW * (HCARD_W + 12)
+            num_rows = (len(titles) + start.ITEMS_PER_ROW - 1) // start.ITEMS_PER_ROW
+            box_height = num_rows * (HCARD_H + 12) + 16
+            big_box = Canvas(inner, bg=COLORS["bg"], highlightthickness=0,
+                            width=box_width, height=box_height)
+            self._draw_rounded_box(big_box, box_width, box_height, 10,
+                                  COLORS["card_bg"], COLORS["border"])
+            big_box.pack(pady=4)
             for i, title in enumerate(titles):
-                if i % start.ITEMS_PER_ROW == 0:
-                    row_frame = Frame(grid_container, bg=COLORS["bg"])
-                    row_frame.pack(anchor="w", pady=4)
-                self._create_home_card(row_frame, title, source)
+                row, col = i // start.ITEMS_PER_ROW, i % start.ITEMS_PER_ROW
+                card_cv = self._create_home_card(big_box, title, source, row, col)
+                x = 6 + col * (HCARD_W + 12)
+                y = 8 + row * (HCARD_H + 12)
+                win_id = big_box.create_window(x, y, window=card_cv, anchor="nw")
+                card_cv._hc_win_id = win_id
 
-    def _create_home_card(self, parent: Frame, title: str, source: str) -> None:
+    def _create_home_card(self, parent: Canvas, title: str, source: str, row: int, col: int) -> Canvas:
         title_path = os.path.join(start.DATA_DIR, source, title)
-        card = Frame(parent, bg=COLORS["card_bg"], width=160, height=200,
-                     highlightbackground=COLORS["border"], highlightthickness=1)
-        card.pack(side="left", padx=4)
-        card.pack_propagate(False)
-        cover_label = Label(card, bg=COLORS["tag_bg"], text=title[:8],
-                            fg=COLORS["text_secondary"], font=("Microsoft YaHei UI", 8))
-        cover_label.pack(fill="both", expand=True)
-        # 加载本地封面
-        cover_path = os.path.join(title_path, "info", "cover.jpg")
+        CARD_W, CARD_H, RADIUS = 160, 200, 4
+        card = Canvas(parent, width=CARD_W, height=CARD_H,
+                      bg=COLORS["bg"], highlightthickness=0)
         cache_key = f"{source}_{title}"
-        if os.path.isfile(cover_path):
+        has_cover = os.path.isfile(os.path.join(title_path, "info", "cover.jpg"))
+        card._hc_source = source
+        card._hc_title = title
+        card._hc_cover_text = title[:8]
+        card._hc_label_text = title[:12]
+        card._hc_cover_key = cache_key
+        card._hc_has_cover = has_cover and cache_key in self._local_cover_cache
+        card._hc_parent = parent
+        self._draw_rounded_box(card, CARD_W, CARD_H, RADIUS,
+                               COLORS["card_bg"], COLORS["border"])
+        cover_id = card.create_text(CARD_W // 2, 88, text=title[:8],
+                                    fill=COLORS["text_secondary"],
+                                    font=("Microsoft YaHei UI", 8))
+        if has_cover:
             if cache_key in self._local_cover_cache:
-                cover_label.config(image=self._local_cover_cache[cache_key], text="")
+                card.delete(cover_id)
+                card.create_image(CARD_W // 2, 88, image=self._local_cover_cache[cache_key])
             else:
                 try:
-                    img = Image.open(cover_path)
+                    img = Image.open(os.path.join(title_path, "info", "cover.jpg"))
                     img.thumbnail((150, 160), Image.LANCZOS)
                     photo = ImageTk.PhotoImage(img)
                     self._local_cover_cache[cache_key] = photo
-                    cover_label.config(image=photo, text="")
+                    card._hc_has_cover = True
+                    card.delete(cover_id)
+                    card.create_image(CARD_W // 2, 88, image=photo)
                 except Exception:
                     pass
-        Label(card, text=title[:12], bg=COLORS["card_bg"], fg=COLORS["text"],
-              font=("Microsoft YaHei UI", 9, "bold"), wraplength=150, justify="center").pack(padx=4, pady=(8, 4))
-        for w in card.winfo_children():
-            w.bind("<Button-1>", lambda e, s=source, t=title: self._on_open_local_comic(s, t))
+        card.create_text(CARD_W // 2, CARD_H - 20, text=title[:12],
+                         fill=COLORS["text"], font=("Microsoft YaHei UI", 9, "bold"),
+                         width=150, justify="center")
         card.bind("<Button-1>", lambda e, s=source, t=title: self._on_open_local_comic(s, t))
+        card.bind("<Enter>", lambda e, c=card: self._on_home_card_enter(c))
+        card.bind("<Leave>", lambda e, c=card: self._on_home_card_leave(c))
+        return card
+
+    def _on_home_card_enter(self, card: Canvas) -> None:
+        if self._hovered_card is card:
+            return
+        self._hovered_card = card
+        big_box: Canvas = card._hc_parent
+        coords = big_box.coords(card._hc_win_id)
+        x, y = coords[0], coords[1]
+        self._draw_shadow(big_box, card._hc_win_id, x, y)
+        self._redraw_home_card(card, COLORS["card_hover_fill"], COLORS["shadow"])
+
+    def _on_home_card_leave(self, card: Canvas) -> None:
+        if self._hovered_card is not card:
+            return
+        self._hovered_card = None
+        big_box: Canvas = card._hc_parent
+        self._clear_shadow(big_box, card._hc_win_id)
+        self._redraw_home_card(card, COLORS["card_bg"], COLORS["border"])
+
+    def _redraw_home_card(self, card: Canvas, fill: str, border: str) -> None:
+        CARD_W, CARD_H, RADIUS = 160, 200, 4
+        card.delete("all")
+        self._draw_rounded_box(card, CARD_W, CARD_H, RADIUS, fill, border)
+        if card._hc_has_cover and card._hc_cover_key in self._local_cover_cache:
+            card.create_image(CARD_W // 2, 88, image=self._local_cover_cache[card._hc_cover_key])
+        else:
+            card.create_text(CARD_W // 2, 88, text=card._hc_cover_text,
+                            fill=COLORS["text_secondary"],
+                            font=("Microsoft YaHei UI", 8))
+        card.create_text(CARD_W // 2, CARD_H - 20, text=card._hc_label_text,
+                         fill=COLORS["text"], font=("Microsoft YaHei UI", 9, "bold"),
+                         width=150, justify="center")
+
+    def _draw_shadow(self, big_box: Canvas, win_id: int, x: float, y: float) -> None:
+        CARD_W, CARD_H, SHADOW_R = 160, 200, 6
+        sx, sy = x + 3, y + 3
+        r = SHADOW_R
+        d = r * 2
+        items = [
+            big_box.create_arc(sx, sy, sx + d, sy + d, start=90, extent=90,
+                              fill=COLORS["shadow"], outline=COLORS["shadow"]),
+            big_box.create_arc(sx + CARD_W - d, sy, sx + CARD_W, sy + d, start=0, extent=90,
+                              fill=COLORS["shadow"], outline=COLORS["shadow"]),
+            big_box.create_arc(sx, sy + CARD_H - d, sx + d, sy + CARD_H, start=180, extent=90,
+                              fill=COLORS["shadow"], outline=COLORS["shadow"]),
+            big_box.create_arc(sx + CARD_W - d, sy + CARD_H - d, sx + CARD_W, sy + CARD_H,
+                              start=270, extent=90, fill=COLORS["shadow"], outline=COLORS["shadow"]),
+            big_box.create_rectangle(sx + r, sy, sx + CARD_W - r, sy + CARD_H,
+                                    fill=COLORS["shadow"], outline=COLORS["shadow"]),
+            big_box.create_rectangle(sx, sy + r, sx + CARD_W, sy + CARD_H - r,
+                                    fill=COLORS["shadow"], outline=COLORS["shadow"]),
+        ]
+        self._shadow_items[win_id] = items
+
+    def _clear_shadow(self, big_box: Canvas, win_id: int) -> None:
+        items = self._shadow_items.pop(win_id, None)
+        if items:
+            for item_id in items:
+                big_box.delete(item_id)
 
     def _on_open_local_comic(self, source: str, title: str) -> None:
         title_path = os.path.join(start.DATA_DIR, source, title)
@@ -381,8 +490,22 @@ class MainWindow:
                     comic_info = json.load(f)
             except Exception:
                 pass
-        chapters = [ChapterItem(chapter_id=e, title=e, url="")
-                    for e in sorted(os.listdir(title_path), reverse=True) if os.path.isdir(os.path.join(title_path, e)) and e != "info"]
+        chapters_data = comic_info.get("chapters", [])
+        if chapters_data:
+            chapters = []
+            seen: set = set()
+            for sc in chapters_data:
+                ch_title = sc.get("title", "")
+                if ch_title and ch_title not in seen:
+                    seen.add(ch_title)
+                    chapters.append(ChapterItem(
+                        chapter_id=sc.get("chapter_id", ch_title),
+                        title=ch_title,
+                        url=sc.get("url", "")))
+        else:
+            chapters = [ChapterItem(chapter_id=e, title=e, url="")
+                        for e in sorted(os.listdir(title_path), reverse=True)
+                        if os.path.isdir(os.path.join(title_path, e)) and e != "info"]
         detail = ComicDetail(
             comic_id=comic_info.get("comic_id", title), title=title,
             author=comic_info.get("author", ""), cover_url=comic_info.get("cover_url", ""),
@@ -445,13 +568,17 @@ class MainWindow:
         grid_frame.configure(height=grid_height)
 
     def _create_search_card(self, parent: Frame, item: ComicItem, row: int, col: int) -> None:
-        card = Frame(parent, bg=COLORS["card_bg"], width=CARD_WIDTH, height=CARD_HEIGHT,
-                     highlightbackground=COLORS["border"], highlightthickness=1)
-        card.grid(row=row, column=col, padx=6, pady=6, sticky="nw")
-        card.pack_propagate(False)
-        card.grid_propagate(False)
+        SC_RADIUS = 6
+        card_cv = Canvas(parent, bg=COLORS["bg"], highlightthickness=0,
+                        width=CARD_WIDTH, height=CARD_HEIGHT)
+        self._draw_rounded_box(card_cv, CARD_WIDTH, CARD_HEIGHT, SC_RADIUS,
+                              COLORS["card_bg"], COLORS["border"])
+        card_cv.grid(row=row, column=col, padx=6, pady=6, sticky="nw")
+        inner = Frame(card_cv, bg=COLORS["card_bg"])
+        card_cv.create_window(CARD_WIDTH // 2, CARD_HEIGHT // 2, window=inner,
+                             width=CARD_WIDTH - 12, height=CARD_HEIGHT - 12)
         # 封面
-        cover_label = Label(card, bg=COLORS["tag_bg"], text="加载中...",
+        cover_label = Label(inner, bg=COLORS["tag_bg"], text="加载中...",
                             fg=COLORS["text_secondary"], font=("Microsoft YaHei UI", 8))
         cover_label.pack(fill="both", expand=True, padx=4, pady=(4, 2))
         if item.cover_url:
@@ -460,22 +587,49 @@ class MainWindow:
             else:
                 self._image_executor.submit(self._download_cover, item.comic_id, item.cover_url, cover_label)
         # 标题
-        Label(card, text=item.title, wraplength=CARD_WIDTH - 10, justify="center",
+        Label(inner, text=item.title, wraplength=CARD_WIDTH - 18, justify="center",
               bg=COLORS["card_bg"], fg=COLORS["text"], font=("Microsoft YaHei UI", 8, "bold")).pack(padx=4, pady=(2, 0))
         if item.latest_chapter:
-            Label(card, text=item.latest_chapter, bg=COLORS["card_bg"],
+            Label(inner, text=item.latest_chapter, bg=COLORS["card_bg"],
                   fg=COLORS["accent"], font=("Microsoft YaHei UI", 7)).pack(padx=4)
         # 点击
-        for w in card.winfo_children():
+        for w in inner.winfo_children():
             w.bind("<Button-1>", lambda e, i=item: self._on_select_comic(i))
-        card.bind("<Button-1>", lambda e, i=item: self._on_select_comic(i))
-        card.bind("<Enter>", lambda e, c=card: c.configure(highlightbackground=COLORS["accent"]))
-        card.bind("<Leave>", lambda e, c=card: c.configure(highlightbackground=COLORS["border"]))
+        inner.bind("<Button-1>", lambda e, i=item: self._on_select_comic(i))
+        card_cv.bind("<Button-1>", lambda e, i=item: self._on_select_comic(i))
+        # 悬停
+        card_cv.bind("<Enter>", lambda e, c=card_cv, f=inner, r=SC_RADIUS: self._on_search_card_enter(c, f, r))
+        card_cv.bind("<Leave>", lambda e, c=card_cv, f=inner, r=SC_RADIUS: self._on_search_card_leave(c, f, r))
+
+    def _on_search_card_enter(self, card_cv: Canvas, inner: Frame, radius: int) -> None:
+        card_cv.delete("all")
+        self._draw_rounded_box(card_cv, CARD_WIDTH, CARD_HEIGHT, radius,
+                              COLORS["card_bg"], COLORS["shadow"])
+        card_cv.create_window(CARD_WIDTH // 2, CARD_HEIGHT // 2, window=inner,
+                             width=CARD_WIDTH - 12, height=CARD_HEIGHT - 12)
+
+    def _on_search_card_leave(self, card_cv: Canvas, inner: Frame, radius: int) -> None:
+        card_cv.delete("all")
+        self._draw_rounded_box(card_cv, CARD_WIDTH, CARD_HEIGHT, radius,
+                              COLORS["card_bg"], COLORS["border"])
+        card_cv.create_window(CARD_WIDTH // 2, CARD_HEIGHT // 2, window=inner,
+                             width=CARD_WIDTH - 12, height=CARD_HEIGHT - 12)
 
     def _download_cover(self, comic_id: str, cover_url: str, label: Label) -> None:
         try:
             resp = self._fetch_image(cover_url)
             self._cover_queue.put((comic_id, resp.content, label))
+        except Exception:
+            pass
+
+    def _download_detail_cover(self, cover_url: str, label: Label) -> None:
+        try:
+            resp = self._fetch_image(cover_url)
+            img = Image.open(BytesIO(resp.content))
+            img.thumbnail((140, 180), Image.LANCZOS)
+            photo = ImageTk.PhotoImage(img)
+            self._detail_cover_photo = photo
+            self._root.after(0, lambda: label.config(image=photo, text="") if label.winfo_exists() else None)
         except Exception:
             pass
 
@@ -520,11 +674,42 @@ class MainWindow:
         header_frame.pack(padx=20, pady=(16, 0), anchor="center")
         Frame(header_frame, bg=COLORS["card_bg"], height=0, width=DETAIL_MIN_WIDTH).pack(fill="x")
 
-        Label(header_frame, text=detail.title, font=("Microsoft YaHei UI", 16, "bold"),
+        # 左右栏
+        header_content = Frame(header_frame, bg=COLORS["card_bg"])
+        header_content.pack(fill="x")
+
+        # 左栏：标题 + 元信息 + 标签 + 简介
+        header_left = Frame(header_content, bg=COLORS["card_bg"])
+        header_left.pack(side="left", fill="both", expand=True)
+
+        # 右栏：封面
+        header_right = Frame(header_content, bg=COLORS["card_bg"])
+        header_right.pack(side="right", padx=(16, 0))
+        self._detail_cover_photo = None
+        cover_label = Label(header_right, bg=COLORS["tag_bg"], text="封面",
+                            fg=COLORS["text_secondary"],
+                            font=("Microsoft YaHei UI", 8))
+        cover_label.pack()
+        if detail.cover_url:
+            threading.Thread(target=self._download_detail_cover,
+                           args=(detail.cover_url, cover_label), daemon=True).start()
+        elif self._is_local_detail:
+            cover_path = os.path.join(start.DATA_DIR, self._local_comic_source,
+                                     self._local_comic_title, "info", "cover.jpg")
+            if os.path.isfile(cover_path):
+                try:
+                    img = Image.open(cover_path)
+                    img.thumbnail((140, 180), Image.LANCZOS)
+                    self._detail_cover_photo = ImageTk.PhotoImage(img)
+                    cover_label.config(image=self._detail_cover_photo, text="")
+                except Exception:
+                    pass
+
+        Label(header_left, text=detail.title, font=("Microsoft YaHei UI", 16, "bold"),
               bg=COLORS["card_bg"], fg=COLORS["text"]).pack(anchor="w", pady=(0, 8))
 
         # 元信息标签
-        meta_frame = Frame(header_frame, bg=COLORS["card_bg"])
+        meta_frame = Frame(header_left, bg=COLORS["card_bg"])
         meta_frame.pack(anchor="w", fill="x", pady=(0, 8))
         for meta in filter(None, [
             f"作者: {detail.author}" if detail.author else "",
@@ -536,7 +721,7 @@ class MainWindow:
                   padx=8, pady=2, font=("Microsoft YaHei UI", 9)).pack(side="left", padx=(0, 6))
 
         if detail.tags:
-            tag_frame = Frame(header_frame, bg=COLORS["card_bg"])
+            tag_frame = Frame(header_left, bg=COLORS["card_bg"])
             tag_frame.pack(anchor="w", fill="x", pady=(0, 8))
             for t in detail.tags[:8]:
                 Label(tag_frame, text=t, bg=COLORS["accent_light"], fg=COLORS["accent"],
@@ -544,7 +729,7 @@ class MainWindow:
 
         if detail.description:
             desc = detail.description[:300] + "..." if len(detail.description) > 300 else detail.description
-            Label(header_frame, text=desc, wraplength=700, justify="left", bg=COLORS["card_bg"],
+            Label(header_left, text=desc, wraplength=560, justify="left", bg=COLORS["card_bg"],
                   fg=COLORS["text_secondary"], font=("Microsoft YaHei UI", 9)).pack(anchor="w", pady=(4, 0))
 
         # 章节列表区域（固定最小宽度）
@@ -591,9 +776,14 @@ class MainWindow:
         for idx, ch in enumerate(detail.chapters):
             r, c = idx // ch_cols, idx % ch_cols
             is_downloaded = self._data_saver.chapter_exists(detail.source, detail.title, ch.title)
-            btn_bg = COLORS["success_light"] if is_downloaded else COLORS["chapter_btn"]
-            btn_fg = COLORS["success"] if is_downloaded else COLORS["text"]
-            btn_hover = COLORS["success_light_hover"] if is_downloaded else COLORS["chapter_btn_hover"]
+            is_meta_saved = (not is_downloaded and
+                             self._data_saver.chapter_meta_saved(detail.source, detail.title, ch.title))
+            if is_downloaded:
+                btn_bg, btn_fg, btn_hover = COLORS["success_light"], COLORS["success"], COLORS["success_light_hover"]
+            elif is_meta_saved:
+                btn_bg, btn_fg, btn_hover = COLORS["tag_bg"], COLORS["text_secondary"], COLORS["chapter_btn_hover"]
+            else:
+                btn_bg, btn_fg, btn_hover = COLORS["chapter_btn"], COLORS["text"], COLORS["chapter_btn_hover"]
             btn = RoundedButton(
                 ch_grid, text=ch.title,
                 command=lambda i=idx: self._on_chapter_click(i, detail),
@@ -715,8 +905,13 @@ class MainWindow:
         try:
             if self._is_local_detail:
                 urls = self._load_local_chapter_images(chapter.chapter_id)
+                if not urls and chapter.url:
+                    urls = self._manager.get_chapter_images(self._current_source, chapter.chapter_id,
+                                                            chapter_title=chapter.title)
             else:
-                urls = self._manager.get_chapter_images(self._current_source, chapter.chapter_id)
+                urls = self._manager.get_chapter_images(self._current_source, chapter.chapter_id,
+                                                        self._current_detail.title if self._current_detail else "",
+                                                        chapter.title)
             self._root.after(0, lambda: self._init_reader(urls, chapter.title, idx))
         except QuotaExceededError as e:
             msg = f"日图片配额已用完（{e.current}/{e.limit}页），请明天再试。"
@@ -1015,8 +1210,13 @@ class MainWindow:
         try:
             if self._is_local_detail:
                 urls = self._load_local_chapter_images(chapter.chapter_id)
+                if not urls and chapter.url:
+                    urls = self._manager.get_chapter_images(self._current_source, chapter.chapter_id,
+                                                            chapter_title=chapter.title)
             else:
-                urls = self._manager.get_chapter_images(self._current_source, chapter.chapter_id)
+                urls = self._manager.get_chapter_images(self._current_source, chapter.chapter_id,
+                                                        self._current_detail.title if self._current_detail else "",
+                                                        chapter.title)
             self._root.after(0, lambda: self._append_chapter_vs(urls, chapter.title, idx))
         except Exception as e:
             logger.debug(f"预加载下一章失败: {e}")
@@ -1106,7 +1306,7 @@ class MainWindow:
                 logger.info(f"《{title}》-{ch.title} 已存在，跳过")
                 continue
             try:
-                urls = self._manager.get_chapter_images(source, ch.chapter_id)
+                urls = self._manager.get_chapter_images(source, ch.chapter_id, title, ch.title)
                 if not urls:
                     logger.warning(f"《{title}》-{ch.title} 无图片，跳过")
                     failed += 1
@@ -1160,7 +1360,9 @@ class MainWindow:
                 "title": d.title, "comic_id": d.comic_id, "author": d.author,
                 "cover_url": d.cover_url, "description": d.description,
                 "tags": d.tags, "country": d.country, "year": d.year,
-                "status": d.status, "source": d.source, "chapters_count": len(d.chapters)})
+                "status": d.status, "source": d.source, "chapters_count": len(d.chapters),
+                "chapters": [{"title": ch.title, "chapter_id": ch.chapter_id, "url": ch.url}
+                            for ch in d.chapters]})
         except Exception:
             pass
 

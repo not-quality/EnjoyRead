@@ -143,7 +143,7 @@ class KomiicSpider(BaseSpider):
 
         return self._parser.parse_detail(comic_data, detail_data, chapters_raw)
 
-    def get_chapter_images(self, chapter_id: str) -> List[str]:
+    def get_chapter_images(self, chapter_id: str, comic_title: str = "", chapter_title: str = "") -> List[str]:
         images_resp: dict = self._query("imagesByChapterId", {
             "chapterId": chapter_id,
         }, GRAPHQL_QUERIES["imagesByChapterId"])
@@ -165,7 +165,7 @@ class KomiicSpider(BaseSpider):
             if isinstance(tickets, list):
                 all_tickets.extend(tickets)
 
-        urls, ticket_map = self._parser.parse_chapter_images(images, all_tickets)
+        urls, ticket_map = self._parser.parse_chapter_images(images, all_tickets, comic_title, chapter_title)
         self._image_tickets.update(ticket_map)
         return urls
 

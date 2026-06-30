@@ -123,6 +123,8 @@ class KomiicParser:
         self,
         images_data: List[dict],
         tickets: List[dict],
+        comic_title: str = "",
+        chapter_title: str = "",
     ) -> Tuple[List[str], Dict[str, str]]:
         """从 imagesByChapterId + getImageTickets 结果提取图片URL和ticket映射
 
@@ -153,5 +155,6 @@ class KomiicParser:
             if url:
                 urls.append(url)
 
-        logger.info(f"提取到{len(urls)}张漫画图片")
+        prefix = f"[{comic_title}] [{chapter_title}] " if comic_title else ""
+        logger.info(f"{prefix}提取到{len(urls)}张漫画图片")
         return urls, ticket_map

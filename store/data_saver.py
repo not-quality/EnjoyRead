@@ -73,6 +73,31 @@ class DataSaver:
         """检查章节图片是否已下载"""
         return os.path.isdir(self.chapter_dir(source, title, chapter_title))
 
+    def chapter_meta_saved(self, source: str, title: str, chapter_title: str) -> bool:
+        """检查章节元数据（名称+URL）是否已保存在 info.json 中"""
+        info_path = os.path.join(self._info_dir(source, title), "info.json")
+        if not os.path.isfile(info_path):
+            return False
+        try:
+            with open(info_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            chapters = data.get("chapters", [])
+            return any(ch.get("title") == chapter_title for ch in chapters)
+        except Exception:
+            return False
+
+    def get_saved_chapters(self, source: str, title: str) -> list:
+        """从 info.json 读取已保存的章节列表"""
+        info_path = os.path.join(self._info_dir(source, title), "info.json")
+        if not os.path.isfile(info_path):
+            return []
+        try:
+            with open(info_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return data.get("chapters", [])
+        except Exception:
+            return []
+
     def save_cover_image(self, source: str, title: str, img_bytes: bytes) -> str:
         """保存封面图片到 data/{source}/{title}/info/cover.jpg
 

@@ -59,18 +59,20 @@ class MycomicSpider(BaseSpider):
         html: str = self._fetch(url)
         return self._parser.parse_detail(html, comic_id)
 
-    def get_chapter_images(self, chapter_id: str) -> List[str]:
+    def get_chapter_images(self, chapter_id: str, comic_title: str = "", chapter_title: str = "") -> List[str]:
         """获取章节图片URL列表
 
         Args:
             chapter_id: 章节ID
+            comic_title: 漫画名（用于日志）
+            chapter_title: 章节名（用于日志）
 
         Returns:
             图片URL列表
         """
         url: str = f"{self.BASE_URL}/chapters/{chapter_id}"
         html: str = self._fetch(url)
-        return self._parser.parse_chapter_images(html)
+        return self._parser.parse_chapter_images(html, comic_title, chapter_title)
 
     def _fetch(self, url: str, params: dict | None = None) -> str:
         """发送GET请求获取HTML，使用curl_cffi绕过Cloudflare

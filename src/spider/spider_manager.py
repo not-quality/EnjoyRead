@@ -69,12 +69,15 @@ class SpiderManager:
             return None
         return spider.get_detail(comic_id)
 
-    def get_chapter_images(self, source: str, chapter_id: str) -> List[str]:
+    def get_chapter_images(self, source: str, chapter_id: str,
+                           comic_title: str = "", chapter_title: str = "") -> List[str]:
         """通过指定源获取章节图片URL列表
 
         Args:
             source: 数据源名称
             chapter_id: 章节ID
+            comic_title: 漫画名（用于日志）
+            chapter_title: 章节名（用于日志）
 
         Returns:
             图片URL列表
@@ -83,7 +86,7 @@ class SpiderManager:
         if not spider:
             logger.error(f"未找到数据源: {source}")
             return []
-        return spider.get_chapter_images(chapter_id)
+        return spider.get_chapter_images(chapter_id, comic_title, chapter_title)
 
     @property
     def sources(self) -> List[str]:
