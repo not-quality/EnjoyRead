@@ -14,7 +14,7 @@ from typing import List, Optional, Dict, Set, Tuple
 from PIL import Image, ImageTk, ImageDraw
 from curl_cffi import requests as cf_requests
 import requests as std_requests
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import start
 from src.spider.spider_manager import SpiderManager
@@ -37,6 +37,7 @@ READER_IMAGE_WIDTH: int = 800
 CARD_WIDTH: int = 160
 CARD_HEIGHT: int = 260
 DETAIL_MIN_WIDTH: int = 760
+COLLAPSE_ROWS: int = 2  # 搜索结果每源默认显示行数
 
 # ========== 主题色彩 ==========
 COLORS = {
@@ -82,16 +83,26 @@ class RoundedButton(Canvas):
         self._text = text
         self._command = command
         self._bg = bg
+        self._bg_active = bg
         self._fg = fg
         self._hover_bg = hover_bg
+        self._active = False
         self._width = width
         self._height = height
         self._radius = radius
         self._font = font
         self._draw_button(self._bg)
-        self.bind("<Enter>", lambda e: self._draw_button(self._hover_bg))
-        self.bind("<Leave>", lambda e: self._draw_button(self._bg))
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
         self.bind("<Button-1>", self._on_click)
+
+    def _on_enter(self, _e) -> None:
+        if not self._active:
+            self._draw_button(self._hover_bg)
+
+    def _on_leave(self, _e) -> None:
+        if not self._active:
+            self._draw_button(self._bg)
 
     def _draw_button(self, bg_color: str) -> None:
         self.delete("all")
@@ -107,6 +118,13 @@ class RoundedButton(Canvas):
     def _on_click(self, event) -> None:
         if self._command:
             self._command()
+
+    def set_active(self, active: bool) -> None:
+        self._active = active
+        if active:
+            self._draw_button(self._bg_active)
+        else:
+            self._draw_button(self._bg)
 
 
 # ========== 侧边导航按钮 ==========
@@ -158,16 +176,24 @@ class MainWindow:
         self._cookie_manager: CookieManager = CookieManager(cookie_dir=start.COOKIE_DIR)
 
         self._cover_cache: Dict[str, ImageTk.PhotoImage] = {}
+        placeholder_img = Image.new("RGB", (CARD_WIDTH - 10, 180), (220, 224, 230))
+        self._cover_placeholder: ImageTk.PhotoImage = ImageTk.PhotoImage(placeholder_img)
         self._local_cover_cache: Dict[str, ImageTk.PhotoImage] = {}
         self._image_executor: ThreadPoolExecutor = ThreadPoolExecutor(max_workers=start.DOWNLOAD_CONCURRENCY)
+        self._cover_executor: ThreadPoolExecutor = ThreadPoolExecutor(max_workers=8)
         self._cover_queue: queue.Queue = queue.Queue()
         self._image_queue: queue.Queue = queue.Queue()
 
         self._current_view: str = "search"
         self._current_page: str = "home"
         self._current_source: str = start.DEFAULT_SOURCE or "mycomic"
+        self._selected_sources: Set[str] = set(
+            s for s, c in start.SOURCES.items() if c.get("enabled", False))
+        self._source_buttons: Dict[str, RoundedButton] = {}
         self._current_detail: Optional[ComicDetail] = None
-        self._search_results: List[ComicItem] = []
+        self._search_results: Dict[str, List[ComicItem]] = {}
+        self._expanded_sources: Set[str] = set()
+        self._list_canvas: Optional[Canvas] = None
         self._chapter_list: List[ChapterItem] = []
         self._current_chapter_idx: int = 0
         self._is_local_detail: bool = False
@@ -221,13 +247,21 @@ class MainWindow:
         topbar.pack(fill="x")
         Frame(topbar_wrapper, bg=COLORS["border"], height=1).pack(fill="x")
 
-        # 左：数据源
+        # 左：数据源多选标签
         Label(topbar, text="数据源", bg=COLORS["topbar_bg"], fg=COLORS["text_secondary"],
               font=("Microsoft YaHei UI", 9)).pack(side="left", padx=(0, 6))
-        sources: List[str] = self._manager.sources
-        self._source_var: StringVar = StringVar(value=sources[0] if sources else "")
-        ttk.Combobox(topbar, textvariable=self._source_var, values=sources,
-                     state="readonly", width=10, font=("Microsoft YaHei UI", 9)).pack(side="left", padx=(0, 12))
+        for s in self._manager.sources:
+            name = start.SOURCES.get(s, {}).get("name", s.upper())
+            selected = s in self._selected_sources
+            btn = RoundedButton(topbar, text=name, width=72, height=26, radius=5,
+                                bg=COLORS["accent"] if selected else COLORS["tag_bg"],
+                                fg="#FFFFFF" if selected else COLORS["text"],
+                                hover_bg=COLORS["accent_hover"] if selected else COLORS["chapter_btn_hover"],
+                                font=("Microsoft YaHei UI", 9))
+            btn.set_active(selected)
+            btn._command = lambda s2=s: self._on_toggle_source(s2)
+            btn.pack(side="left", padx=(0, 6))
+            self._source_buttons[s] = btn
 
         # 右：返回、搜索按钮、搜索框
         RoundedButton(topbar, text="返回", command=self._on_back, width=64, height=30, radius=6,
@@ -377,7 +411,8 @@ class MainWindow:
         elif self._current_view == "detail":
             if not self._is_local_detail and self._search_results:
                 self._current_view = "list"
-                self._show_comic_list(self._search_results)
+                total = sum(len(v) for v in self._search_results.values())
+                self._show_multi_comic_list(self._search_results, total)
             else:
                 self._current_view = "search"
                 self._show_home_view()
@@ -585,52 +620,127 @@ class MainWindow:
 
     # ==================== 搜索 ====================
 
+    def _on_toggle_source(self, source: str) -> None:
+        if source in self._selected_sources:
+            self._selected_sources.discard(source)
+        else:
+            self._selected_sources.add(source)
+        btn = self._source_buttons.get(source)
+        if btn:
+            selected = source in self._selected_sources
+            btn._bg = COLORS["accent"] if selected else COLORS["tag_bg"]
+            btn._fg = "#FFFFFF" if selected else COLORS["text"]
+            btn._hover_bg = COLORS["accent_hover"] if selected else COLORS["chapter_btn_hover"]
+            btn.set_active(selected)
+
     def _on_search(self) -> None:
         keyword = self._search_entry.get().strip()
         if not keyword:
             return
-        self._current_source = self._source_var.get()
-        threading.Thread(target=self._search_thread, args=(self._current_source, keyword), daemon=True).start()
+        sources = list(self._selected_sources)
+        if not sources:
+            sources = [self._manager.sources[0]] if self._manager.sources else []
+        threading.Thread(target=self._search_multi_thread, args=(sources, keyword), daemon=True).start()
 
-    def _search_thread(self, source: str, keyword: str) -> None:
-        try:
-            results = self._manager.search(source, keyword)
-            self._root.after(0, lambda: self._on_search_done(results))
-        except Exception as e:
-            msg = f"搜索失败: {e}"
-            logger.error(msg)
-            self._root.after(0, lambda m=msg: messagebox.showerror("搜索失败", m))
+    def _search_multi_thread(self, sources: List[str], keyword: str) -> None:
+        results_dict: Dict[str, List[ComicItem]] = {}
+        with ThreadPoolExecutor(max_workers=len(sources)) as executor:
+            futures = {executor.submit(self._manager.search, s, keyword): s for s in sources}
+            for future in as_completed(futures):
+                s = futures[future]
+                try:
+                    results_dict[s] = future.result()
+                except Exception as e:
+                    logger.error(f"{s} 搜索失败: {e}")
+                    results_dict[s] = []
+        self._root.after(0, lambda: self._on_search_multi_done(results_dict))
 
-    def _on_search_done(self, results: List[ComicItem]) -> None:
-        self._search_results = results
+    def _on_search_multi_done(self, results_dict: Dict[str, List[ComicItem]]) -> None:
+        self._search_results = results_dict
+        total = sum(len(v) for v in results_dict.values())
         self._is_local_detail = False
+        self._expanded_sources.clear()
         self._current_view = "list"
         self._current_page = "home"
         self._set_nav_active("home")
-        self._show_comic_list(results)
+        self._show_multi_comic_list(results_dict, total)
 
-    def _show_comic_list(self, results: List[ComicItem]) -> None:
+    def _show_multi_comic_list(self, results_dict: Dict[str, List[ComicItem]], total: int,
+                               scroll_to: Optional[float] = None) -> None:
         self._clear_content()
-        if not results:
+        if total == 0:
             Label(self._content, text="无搜索结果", bg=COLORS["bg"], fg=COLORS["text_secondary"],
                   font=("Microsoft YaHei UI", 14)).pack(expand=True)
             return
         canvas, inner, inner_id = self._make_scrollable_canvas(self._content)
-        Label(inner, text=f"搜索结果 ({len(results)})", bg=COLORS["bg"], fg=COLORS["text"],
+        self._list_canvas = canvas
+        Label(inner, text=f"搜索结果 (共 {total} 条)", bg=COLORS["bg"], fg=COLORS["text"],
               font=("Microsoft YaHei UI", 13, "bold")).pack(pady=(16, 12))
-        # 固定宽度容器居中，内部卡片左对齐（不够一行也靠左）
-        grid_width = start.ITEMS_PER_ROW * (CARD_WIDTH + 12)  # 卡片宽 + padx*2
-        grid_frame = Frame(inner, bg=COLORS["bg"], width=grid_width)
-        grid_frame.pack(pady=(0, 16))
-        grid_frame.grid_propagate(False)
-        grid_frame.configure(width=grid_width)
-        for i, item in enumerate(results):
-            row, col = i // start.ITEMS_PER_ROW, i % start.ITEMS_PER_ROW
-            self._create_search_card(grid_frame, item, row, col)
-        # 计算行数设置高度
-        num_rows = (len(results) + start.ITEMS_PER_ROW - 1) // start.ITEMS_PER_ROW
-        grid_height = num_rows * (CARD_HEIGHT + 12)
-        grid_frame.configure(height=grid_height)
+
+        limit = COLLAPSE_ROWS * start.ITEMS_PER_ROW
+        for source in self._manager.sources:
+            results = results_dict.get(source)
+            if results is None:
+                continue
+            count = len(results)
+            name = start.SOURCES.get(source, {}).get("name", source.upper())
+            Label(inner, text=f"[{name}]  ({count}条)", bg=COLORS["bg"], fg=COLORS["accent"],
+                  font=("Microsoft YaHei UI", 11, "bold"), anchor="w").pack(padx=16, pady=(10, 4))
+            if count == 0:
+                continue
+
+            show_count = count if source in self._expanded_sources else min(count, limit)
+            grid_width = start.ITEMS_PER_ROW * (CARD_WIDTH + 12)
+            grid_frame = Frame(inner, bg=COLORS["bg"], width=grid_width)
+            grid_frame.pack(pady=(0, 4))
+            grid_frame.grid_propagate(False)
+            grid_frame.configure(width=grid_width)
+            for i in range(show_count):
+                item = results[i]
+                row, col = i // start.ITEMS_PER_ROW, i % start.ITEMS_PER_ROW
+                self._create_search_card(grid_frame, item, row, col)
+            num_rows = (show_count + start.ITEMS_PER_ROW - 1) // start.ITEMS_PER_ROW
+            grid_frame.configure(height=num_rows * (CARD_HEIGHT + 12))
+
+            if count > limit:
+                if source in self._expanded_sources:
+                    btn_text = "收起 ▲"
+                else:
+                    btn_text = f"展开全部 {count} 条 ▼"
+                RoundedButton(inner, text=btn_text,
+                              command=lambda s=source: self._on_toggle_expand(s),
+                              width=140, height=28, radius=6,
+                              bg=COLORS["tag_bg"], fg=COLORS["text"],
+                              hover_bg=COLORS["chapter_btn_hover"],
+                              font=("Microsoft YaHei UI", 9)).pack(pady=(4, 12))
+
+        if scroll_to is not None and scroll_to > 0:
+            def _restore(c=canvas, px=scroll_to):
+                try:
+                    sr = c.cget("scrollregion") or "0 0 0 0"
+                    th = float(sr.split()[-1])
+                    if th > 0:
+                        c.yview_moveto(min(px / th, 1.0))
+                except Exception:
+                    pass
+            self._root.after(80, _restore)
+
+    def _on_toggle_expand(self, source: str) -> None:
+        pixel_offset: float = 0.0
+        if self._list_canvas:
+            try:
+                sr = self._list_canvas.cget("scrollregion") or "0 0 0 0"
+                total_h = float(sr.split()[-1])
+                if total_h > 0:
+                    pixel_offset = self._list_canvas.yview()[0] * total_h
+            except Exception:
+                pixel_offset = 0.0
+        if source in self._expanded_sources:
+            self._expanded_sources.discard(source)
+        else:
+            self._expanded_sources.add(source)
+        total = sum(len(v) for v in self._search_results.values())
+        self._show_multi_comic_list(self._search_results, total, scroll_to=pixel_offset)
 
     def _create_search_card(self, parent: Frame, item: ComicItem, row: int, col: int) -> None:
         SC_RADIUS = 6
@@ -643,14 +753,14 @@ class MainWindow:
         card_cv.create_window(CARD_WIDTH // 2, CARD_HEIGHT // 2, window=inner,
                              width=CARD_WIDTH - 12, height=CARD_HEIGHT - 12)
         # 封面
-        cover_label = Label(inner, bg=COLORS["tag_bg"], text="加载中...",
-                            fg=COLORS["text_secondary"], font=("Microsoft YaHei UI", 8))
+        cover_label = Label(inner, bg=COLORS["card_bg"], image=self._cover_placeholder)
+        cover_label.image = self._cover_placeholder
         cover_label.pack(fill="both", expand=True, padx=4, pady=(4, 2))
         if item.cover_url:
             if item.comic_id in self._cover_cache:
                 cover_label.config(image=self._cover_cache[item.comic_id], text="")
             else:
-                self._image_executor.submit(self._download_cover, item.comic_id, item.cover_url, cover_label)
+                self._cover_executor.submit(self._download_cover, item.comic_id, item.cover_url, cover_label)
         # 标题
         Label(inner, text=item.title, wraplength=CARD_WIDTH - 18, justify="center",
               bg=COLORS["card_bg"], fg=COLORS["text"], font=("Microsoft YaHei UI", 8, "bold")).pack(padx=4, pady=(2, 0))
@@ -1496,8 +1606,10 @@ class MainWindow:
                     photo = ImageTk.PhotoImage(img)
                     self._cover_cache[comic_id] = photo
                     if label.winfo_exists():
-                        label.config(image=photo, text="")
-                        label.image = photo
+                        self._root.after_idle(lambda l=label, p=photo: (
+                            l.config(image=p, text=""),
+                            setattr(l, 'image', p)
+                        ) if l.winfo_exists() else None)
                 except Exception:
                     pass
         except queue.Empty:
