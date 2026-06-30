@@ -1,0 +1,1233 @@
+"""EnjoyRead 主窗口 GUI — 虚拟滚动阅读器 + 圆角主题"""
+
+import asyncio
+import json
+import logging
+import os
+import queue
+import threading
+from io import BytesIO
+from tkinter import Tk, Frame, Entry, Label, Canvas, Scrollbar, messagebox, StringVar, Button
+from tkinter import ttk
+from typing import List, Optional, Dict, Set, Tuple
+from PIL import Image, ImageTk, ImageDraw
+from curl_cffi import requests as cf_requests
+import requests as std_requests
+from concurrent.futures import ThreadPoolExecutor
+
+import start
+from src.spider.spider_manager import SpiderManager
+from core.mycomic.mycomic_spider import MycomicSpider
+from core.komiic.komiic_spider import KomiicSpider, QuotaExceededError
+from models.comic_item import ComicItem
+from models.comic_detail import ComicDetail, ChapterItem
+from store.data_saver import DataSaver
+
+logger: logging.Logger = logging.getLogger(__name__)
+
+# ========== 常量 ==========
+MAX_CONCURRENT_IMAGE: int = 4
+BUFFER_PAGES: int = 3
+PLACEHOLDER_HEIGHT: int = 600
+IMAGE_GAP: int = 12
+CHAPTER_TITLE_HEIGHT: int = 40
+READER_IMAGE_WIDTH: int = 800
+CARD_WIDTH: int = 160
+CARD_HEIGHT: int = 260
+DETAIL_MIN_WIDTH: int = 760
+
+# ========== 主题色彩 ==========
+COLORS = {
+    "bg": "#FAFBFC",
+    "card_bg": "#FFFFFF",
+    "topbar_bg": "#FFFFFF",
+    "border": "#E8ECF0",
+    "text": "#1F2937",
+    "text_secondary": "#6B7280",
+    "accent": "#4F8CFF",
+    "accent_hover": "#3B7AE8",
+    "accent_light": "#EBF2FF",
+    "tag_bg": "#F0F4F8",
+    "success": "#10B981",
+    "success_light": "#ECFDF5",
+    "success_light_hover": "#D1FAE5",
+    "danger": "#EF4444",
+    "danger_light": "#FEE2E2",
+    "chapter_btn": "#F5F7FA",
+    "chapter_btn_hover": "#E8ECF0",
+    "nav_bg": "#FFFFFF",
+    "nav_active_bg": "#4F8CFF",
+    "nav_active_fg": "#FFFFFF",
+    "nav_hover_bg": "#F0F4F8",
+}
+
+
+# ========== 圆角按钮组件 ==========
+class RoundedButton(Canvas):
+    def __init__(self, parent, text: str = "", command=None,
+                 bg: str = COLORS["accent"], fg: str = "#FFFFFF",
+                 hover_bg: str = COLORS["accent_hover"],
+                 width: int = 80, height: int = 32, radius: int = 8,
+                 font: tuple = ("Microsoft YaHei UI", 9), **kwargs):
+        parent_bg = COLORS["bg"]
+        try:
+            parent_bg = parent.cget("bg")
+        except Exception:
+            pass
+        super().__init__(parent, width=width, height=height, highlightthickness=0, bg=parent_bg, **kwargs)
+        self._text = text
+        self._command = command
+        self._bg = bg
+        self._fg = fg
+        self._hover_bg = hover_bg
+        self._width = width
+        self._height = height
+        self._radius = radius
+        self._font = font
+        self._draw_button(self._bg)
+        self.bind("<Enter>", lambda e: self._draw_button(self._hover_bg))
+        self.bind("<Leave>", lambda e: self._draw_button(self._bg))
+        self.bind("<Button-1>", self._on_click)
+
+    def _draw_button(self, bg_color: str) -> None:
+        self.delete("all")
+        r, w, h = self._radius, self._width, self._height
+        self.create_arc(0, 0, 2*r, 2*r, start=90, extent=90, fill=bg_color, outline=bg_color)
+        self.create_arc(w-2*r, 0, w, 2*r, start=0, extent=90, fill=bg_color, outline=bg_color)
+        self.create_arc(0, h-2*r, 2*r, h, start=180, extent=90, fill=bg_color, outline=bg_color)
+        self.create_arc(w-2*r, h-2*r, w, h, start=270, extent=90, fill=bg_color, outline=bg_color)
+        self.create_rectangle(r, 0, w-r, h, fill=bg_color, outline=bg_color)
+        self.create_rectangle(0, r, w, h-r, fill=bg_color, outline=bg_color)
+        self.create_text(w//2, h//2, text=self._text, fill=self._fg, font=self._font)
+
+    def _on_click(self, event) -> None:
+        if self._command:
+            self._command()
+
+
+# ========== 侧边导航按钮 ==========
+class NavItem(Frame):
+    def __init__(self, parent: Frame, text: str, command, **kw) -> None:
+        super().__init__(parent, bg=COLORS["nav_bg"], cursor="hand2", padx=2, pady=2, **kw)
+        self._active: bool = False
+        self._label: Label = Label(
+            self, text=text, bg=COLORS["nav_bg"], fg=COLORS["text"],
+            font=("Microsoft YaHei UI", 10, "bold"), anchor="w", padx=12, pady=6)
+        self._label.pack(fill="x")
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self._label.bind("<Button-1>", lambda e: command())
+        self.bind("<Button-1>", lambda e: command())
+
+    def _on_enter(self, _e) -> None:
+        if not self._active:
+            self.configure(bg=COLORS["nav_hover_bg"])
+            self._label.configure(bg=COLORS["nav_hover_bg"])
+
+    def _on_leave(self, _e) -> None:
+        if not self._active:
+            self.configure(bg=COLORS["nav_bg"])
+            self._label.configure(bg=COLORS["nav_bg"])
+
+    def set_active(self, active: bool) -> None:
+        self._active = active
+        if active:
+            self.configure(bg=COLORS["nav_active_bg"])
+            self._label.configure(bg=COLORS["nav_active_bg"], fg=COLORS["nav_active_fg"])
+        else:
+            self.configure(bg=COLORS["nav_bg"])
+            self._label.configure(bg=COLORS["nav_bg"], fg=COLORS["text"])
+
+
+# ========== 主窗口 ==========
+class MainWindow:
+
+    def __init__(self) -> None:
+        self._root: Tk = Tk()
+        self._root.title(start.WINDOW_TITLE)
+        self._root.geometry(f"{start.WINDOW_WIDTH}x{start.WINDOW_HEIGHT}")
+        self._root.minsize(900, 600)
+        self._root.configure(bg=COLORS["bg"])
+
+        self._manager: SpiderManager = SpiderManager()
+        self._data_saver: DataSaver = DataSaver(resource_dir=start.RESOURCE_DIR, data_dir=start.DATA_DIR)
+
+        self._cover_cache: Dict[str, ImageTk.PhotoImage] = {}
+        self._local_cover_cache: Dict[str, ImageTk.PhotoImage] = {}
+        self._image_executor: ThreadPoolExecutor = ThreadPoolExecutor(max_workers=start.DOWNLOAD_CONCURRENCY)
+        self._cover_queue: queue.Queue = queue.Queue()
+        self._image_queue: queue.Queue = queue.Queue()
+
+        self._current_view: str = "search"
+        self._current_page: str = "home"
+        self._current_source: str = start.DEFAULT_SOURCE or "mycomic"
+        self._current_detail: Optional[ComicDetail] = None
+        self._search_results: List[ComicItem] = []
+        self._chapter_list: List[ChapterItem] = []
+        self._current_chapter_idx: int = 0
+        self._is_local_detail: bool = False
+        self._local_comic_source: str = ""
+        self._local_comic_title: str = ""
+        self._downloading_chapters: bool = False
+        self._download_select_mode: bool = False
+        self._selected_chapters: set = set()
+        self._chapter_card_refs: dict = {}
+
+        # 虚拟滚动阅读器状态
+        self._reader_chapters: List[ChapterItem] = []
+        self._reader_chapter_idx: int = 0
+        self._vs_image_urls: List[str] = []
+        self._vs_image_cache: Dict[str, ImageTk.PhotoImage] = {}
+        self._vs_loaded: Set[int] = set()
+        self._vs_loading: Set[int] = set()
+        self._vs_slot_heights: List[int] = []
+        self._vs_slot_y: List[int] = []
+        self._vs_slot_canvas_ids: Dict[int, int] = {}
+        self._vs_slot_text_ids: Dict[int, int] = {}
+        self._vs_visible: Set[int] = set()
+        self._vs_title_items: List[Tuple[int, str]] = []
+        self._vs_title_ids: Dict[int, int] = {}
+        self._vs_next_loading: bool = False
+        self._reader_canvas: Optional[Canvas] = None
+
+        self._setup_spiders()
+        self._build_topbar()
+        self._build_main_area()
+        self._start_pollers()
+
+    def _setup_spiders(self) -> None:
+        if start.SOURCES.get("mycomic", {}).get("enabled", False):
+            self._manager.register(MycomicSpider(
+                timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT))
+        if start.SOURCES.get("komiic", {}).get("enabled", False):
+            self._manager.register(KomiicSpider(
+                timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT))
+
+    # ==================== 顶部栏 ====================
+
+    def _build_topbar(self) -> None:
+        topbar_wrapper: Frame = Frame(self._root, bg=COLORS["topbar_bg"])
+        topbar_wrapper.pack(fill="x", side="top")
+        topbar: Frame = Frame(topbar_wrapper, bg=COLORS["topbar_bg"], padx=16, pady=10)
+        topbar.pack(fill="x")
+        Frame(topbar_wrapper, bg=COLORS["border"], height=1).pack(fill="x")
+
+        # 左：数据源
+        Label(topbar, text="数据源", bg=COLORS["topbar_bg"], fg=COLORS["text_secondary"],
+              font=("Microsoft YaHei UI", 9)).pack(side="left", padx=(0, 6))
+        sources: List[str] = self._manager.sources
+        self._source_var: StringVar = StringVar(value=sources[0] if sources else "")
+        ttk.Combobox(topbar, textvariable=self._source_var, values=sources,
+                     state="readonly", width=10, font=("Microsoft YaHei UI", 9)).pack(side="left", padx=(0, 12))
+
+        # 右：返回、搜索按钮、搜索框
+        RoundedButton(topbar, text="返回", command=self._on_back, width=64, height=30, radius=6,
+                      bg=COLORS["tag_bg"], fg=COLORS["text"], hover_bg=COLORS["chapter_btn_hover"],
+                      font=("Microsoft YaHei UI", 9)).pack(side="right", padx=(8, 0))
+        RoundedButton(topbar, text="搜索", command=self._on_search, width=64, height=30, radius=6,
+                      bg=COLORS["accent"], fg="#FFFFFF", hover_bg=COLORS["accent_hover"],
+                      font=("Microsoft YaHei UI", 9)).pack(side="right", padx=(10, 0))
+
+        search_frame: Frame = Frame(topbar, bg=COLORS["border"], padx=1, pady=1)
+        search_frame.pack(side="right")
+        search_inner: Frame = Frame(search_frame, bg="#FFFFFF")
+        search_inner.pack(fill="both", expand=True)
+        self._search_entry: Entry = Entry(search_inner, width=28, font=("Microsoft YaHei UI", 10),
+                                          relief="flat", bg="#FFFFFF", fg=COLORS["text"])
+        self._search_entry.pack(padx=8, pady=4)
+        self._search_entry.bind("<Return>", lambda e: self._on_search())
+        if start.DEFAULT_KEYWORD:
+            self._search_entry.insert(0, start.DEFAULT_KEYWORD)
+
+    # ==================== 主布局（侧边导航 + 内容区） ====================
+
+    def _build_main_area(self) -> None:
+        self._main_area: Frame = Frame(self._root, bg=COLORS["bg"])
+        self._main_area.pack(fill="both", expand=True)
+        self._build_nav()
+        self._content: Frame = Frame(self._main_area, bg=COLORS["bg"])
+        self._content.pack(side="left", fill="both", expand=True)
+        self._show_home_view()
+
+    def _build_nav(self) -> None:
+        nav_frame: Frame = Frame(self._main_area, bg=COLORS["nav_bg"], width=140)
+        nav_frame.pack(side="left", fill="y")
+        nav_frame.pack_propagate(False)
+        Frame(self._main_area, bg=COLORS["border"], width=1).pack(side="left", fill="y")
+        Label(nav_frame, text="EnjoyRead", bg=COLORS["nav_bg"], fg=COLORS["text"],
+              font=("Microsoft YaHei UI", 13, "bold"), pady=16).pack(fill="x")
+        self._nav_buttons: Dict[str, NavItem] = {}
+        btn = NavItem(nav_frame, text="首页", command=self._on_nav_home)
+        btn.pack(fill="x", padx=8, pady=(8, 2))
+        self._nav_buttons["home"] = btn
+        btn2 = NavItem(nav_frame, text="我的配置", command=self._on_nav_config)
+        btn2.pack(fill="x", padx=8, pady=2)
+        self._nav_buttons["config"] = btn2
+        self._set_nav_active("home")
+
+    def _set_nav_active(self, name: str) -> None:
+        for key, btn in self._nav_buttons.items():
+            btn.set_active(key == name)
+
+    def _clear_content(self) -> None:
+        for w in self._content.winfo_children():
+            w.destroy()
+
+    # ==================== 导航 ====================
+
+    def _on_nav_home(self) -> None:
+        if self._current_page == "home" and self._current_view == "search":
+            return
+        self._current_page = "home"
+        self._current_view = "search"
+        self._download_select_mode = False
+        self._selected_chapters.clear()
+        self._set_nav_active("home")
+        self._show_home_view()
+
+    def _on_nav_config(self) -> None:
+        if self._current_page == "config":
+            return
+        self._current_page = "config"
+        self._set_nav_active("config")
+        self._clear_content()
+        Label(self._content, text="我的配置", font=("Microsoft YaHei UI", 16, "bold"),
+              bg=COLORS["bg"], fg=COLORS["text"]).pack(pady=(60, 8))
+        Label(self._content, text="配置功能即将上线", font=("Microsoft YaHei UI", 11),
+              bg=COLORS["bg"], fg=COLORS["text_secondary"]).pack()
+
+    def _on_back(self) -> None:
+        if self._current_view == "reader":
+            self._current_view = "detail"
+            self._cleanup_reader()
+            if self._current_detail:
+                self._show_detail_view(self._current_detail)
+            else:
+                self._show_home_view()
+        elif self._current_view in ("detail", "list"):
+            self._current_view = "search"
+            self._show_home_view()
+
+    # ==================== 首页（本地漫画） ====================
+
+    def _show_home_view(self) -> None:
+        self._clear_content()
+        source_dirs: list = []
+        if os.path.isdir(start.DATA_DIR):
+            for entry in os.listdir(start.DATA_DIR):
+                if os.path.isdir(os.path.join(start.DATA_DIR, entry)):
+                    source_dirs.append(entry)
+        if not source_dirs:
+            Label(self._content, text="暂无本地漫画，请搜索并下载", bg=COLORS["bg"],
+                  fg=COLORS["text_secondary"], font=("Microsoft YaHei UI", 14)).pack(expand=True)
+            return
+
+        canvas, inner, inner_id = self._make_scrollable_canvas(self._content)
+        for source in source_dirs:
+            source_path = os.path.join(start.DATA_DIR, source)
+            titles = sorted([t for t in os.listdir(source_path) if os.path.isdir(os.path.join(source_path, t))])
+            if not titles:
+                continue
+            Label(inner, text=f"[{source.upper()}]", bg=COLORS["bg"], fg=COLORS["accent"],
+                  font=("Microsoft YaHei UI", 11, "bold"), anchor="w").pack(padx=16, pady=(10, 4))
+            # 固定宽度容器居中，卡片在内部左对齐
+            grid_width = start.ITEMS_PER_ROW * (160 + 8)  # 卡片宽 + 间距
+            grid_container = Frame(inner, bg=COLORS["bg"], width=grid_width)
+            grid_container.pack(anchor="w", pady=4)
+            row_frame: Optional[Frame] = None
+            for i, title in enumerate(titles):
+                if i % start.ITEMS_PER_ROW == 0:
+                    row_frame = Frame(grid_container, bg=COLORS["bg"])
+                    row_frame.pack(anchor="w", pady=4)
+                self._create_home_card(row_frame, title, source)
+
+    def _create_home_card(self, parent: Frame, title: str, source: str) -> None:
+        title_path = os.path.join(start.DATA_DIR, source, title)
+        card = Frame(parent, bg=COLORS["card_bg"], width=160, height=200,
+                     highlightbackground=COLORS["border"], highlightthickness=1)
+        card.pack(side="left", padx=4)
+        card.pack_propagate(False)
+        cover_label = Label(card, bg=COLORS["tag_bg"], text=title[:8],
+                            fg=COLORS["text_secondary"], font=("Microsoft YaHei UI", 8))
+        cover_label.pack(fill="both", expand=True)
+        # 加载本地封面
+        cover_path = os.path.join(title_path, "info", "cover.jpg")
+        cache_key = f"{source}_{title}"
+        if os.path.isfile(cover_path):
+            if cache_key in self._local_cover_cache:
+                cover_label.config(image=self._local_cover_cache[cache_key], text="")
+            else:
+                try:
+                    img = Image.open(cover_path)
+                    img.thumbnail((150, 160), Image.LANCZOS)
+                    photo = ImageTk.PhotoImage(img)
+                    self._local_cover_cache[cache_key] = photo
+                    cover_label.config(image=photo, text="")
+                except Exception:
+                    pass
+        Label(card, text=title[:12], bg=COLORS["card_bg"], fg=COLORS["text"],
+              font=("Microsoft YaHei UI", 9, "bold"), wraplength=150, justify="center").pack(padx=4, pady=(8, 4))
+        for w in card.winfo_children():
+            w.bind("<Button-1>", lambda e, s=source, t=title: self._on_open_local_comic(s, t))
+        card.bind("<Button-1>", lambda e, s=source, t=title: self._on_open_local_comic(s, t))
+
+    def _on_open_local_comic(self, source: str, title: str) -> None:
+        title_path = os.path.join(start.DATA_DIR, source, title)
+        info_path = os.path.join(title_path, "info", "info.json")
+        comic_info: dict = {}
+        if os.path.isfile(info_path):
+            try:
+                with open(info_path, "r", encoding="utf-8") as f:
+                    comic_info = json.load(f)
+            except Exception:
+                pass
+        chapters = [ChapterItem(chapter_id=e, title=e, url="")
+                    for e in sorted(os.listdir(title_path), reverse=True) if os.path.isdir(os.path.join(title_path, e)) and e != "info"]
+        detail = ComicDetail(
+            comic_id=comic_info.get("comic_id", title), title=title,
+            author=comic_info.get("author", ""), cover_url=comic_info.get("cover_url", ""),
+            description=comic_info.get("description", ""), tags=comic_info.get("tags", []),
+            country=comic_info.get("country", ""), year=comic_info.get("year", ""),
+            status=comic_info.get("status", ""), chapters=chapters, source=source)
+        self._is_local_detail = True
+        self._local_comic_source = source
+        self._local_comic_title = title
+        self._current_view = "detail"
+        self._show_detail_view(detail)
+
+    # ==================== 搜索 ====================
+
+    def _on_search(self) -> None:
+        keyword = self._search_entry.get().strip()
+        if not keyword:
+            return
+        self._current_source = self._source_var.get()
+        threading.Thread(target=self._search_thread, args=(self._current_source, keyword), daemon=True).start()
+
+    def _search_thread(self, source: str, keyword: str) -> None:
+        try:
+            results = self._manager.search(source, keyword)
+            self._root.after(0, lambda: self._on_search_done(results))
+        except Exception as e:
+            msg = f"搜索失败: {e}"
+            logger.error(msg)
+            self._root.after(0, lambda m=msg: messagebox.showerror("搜索失败", m))
+
+    def _on_search_done(self, results: List[ComicItem]) -> None:
+        self._search_results = results
+        self._is_local_detail = False
+        self._current_view = "list"
+        self._current_page = "home"
+        self._set_nav_active("home")
+        self._show_comic_list(results)
+
+    def _show_comic_list(self, results: List[ComicItem]) -> None:
+        self._clear_content()
+        if not results:
+            Label(self._content, text="无搜索结果", bg=COLORS["bg"], fg=COLORS["text_secondary"],
+                  font=("Microsoft YaHei UI", 14)).pack(expand=True)
+            return
+        canvas, inner, inner_id = self._make_scrollable_canvas(self._content)
+        Label(inner, text=f"搜索结果 ({len(results)})", bg=COLORS["bg"], fg=COLORS["text"],
+              font=("Microsoft YaHei UI", 13, "bold")).pack(pady=(16, 12))
+        # 固定宽度容器居中，内部卡片左对齐（不够一行也靠左）
+        grid_width = start.ITEMS_PER_ROW * (CARD_WIDTH + 12)  # 卡片宽 + padx*2
+        grid_frame = Frame(inner, bg=COLORS["bg"], width=grid_width)
+        grid_frame.pack(pady=(0, 16))
+        grid_frame.grid_propagate(False)
+        grid_frame.configure(width=grid_width)
+        for i, item in enumerate(results):
+            row, col = i // start.ITEMS_PER_ROW, i % start.ITEMS_PER_ROW
+            self._create_search_card(grid_frame, item, row, col)
+        # 计算行数设置高度
+        num_rows = (len(results) + start.ITEMS_PER_ROW - 1) // start.ITEMS_PER_ROW
+        grid_height = num_rows * (CARD_HEIGHT + 12)
+        grid_frame.configure(height=grid_height)
+
+    def _create_search_card(self, parent: Frame, item: ComicItem, row: int, col: int) -> None:
+        card = Frame(parent, bg=COLORS["card_bg"], width=CARD_WIDTH, height=CARD_HEIGHT,
+                     highlightbackground=COLORS["border"], highlightthickness=1)
+        card.grid(row=row, column=col, padx=6, pady=6, sticky="nw")
+        card.pack_propagate(False)
+        card.grid_propagate(False)
+        # 封面
+        cover_label = Label(card, bg=COLORS["tag_bg"], text="加载中...",
+                            fg=COLORS["text_secondary"], font=("Microsoft YaHei UI", 8))
+        cover_label.pack(fill="both", expand=True, padx=4, pady=(4, 2))
+        if item.cover_url:
+            if item.comic_id in self._cover_cache:
+                cover_label.config(image=self._cover_cache[item.comic_id], text="")
+            else:
+                self._image_executor.submit(self._download_cover, item.comic_id, item.cover_url, cover_label)
+        # 标题
+        Label(card, text=item.title, wraplength=CARD_WIDTH - 10, justify="center",
+              bg=COLORS["card_bg"], fg=COLORS["text"], font=("Microsoft YaHei UI", 8, "bold")).pack(padx=4, pady=(2, 0))
+        if item.latest_chapter:
+            Label(card, text=item.latest_chapter, bg=COLORS["card_bg"],
+                  fg=COLORS["accent"], font=("Microsoft YaHei UI", 7)).pack(padx=4)
+        # 点击
+        for w in card.winfo_children():
+            w.bind("<Button-1>", lambda e, i=item: self._on_select_comic(i))
+        card.bind("<Button-1>", lambda e, i=item: self._on_select_comic(i))
+        card.bind("<Enter>", lambda e, c=card: c.configure(highlightbackground=COLORS["accent"]))
+        card.bind("<Leave>", lambda e, c=card: c.configure(highlightbackground=COLORS["border"]))
+
+    def _download_cover(self, comic_id: str, cover_url: str, label: Label) -> None:
+        try:
+            resp = self._fetch_image(cover_url)
+            self._cover_queue.put((comic_id, resp.content, label))
+        except Exception:
+            pass
+
+    # ==================== 漫画详情 ====================
+
+    def _on_select_comic(self, item: ComicItem) -> None:
+        self._current_source = item.source
+        self._clear_content()
+        Label(self._content, text="加载中...", bg=COLORS["bg"], fg=COLORS["text_secondary"],
+              font=("Microsoft YaHei UI", 14)).pack(expand=True)
+        threading.Thread(target=self._detail_thread, args=(item,), daemon=True).start()
+
+    def _detail_thread(self, item: ComicItem) -> None:
+        try:
+            detail = self._manager.get_detail(item.source, item.comic_id)
+            self._root.after(0, lambda: self._on_detail_loaded(detail))
+        except Exception as e:
+            msg = f"获取详情失败: {e}"
+            logger.error(msg)
+            self._root.after(0, lambda m=msg: messagebox.showerror("错误", m))
+
+    def _on_detail_loaded(self, detail: Optional[ComicDetail]) -> None:
+        if not detail:
+            messagebox.showwarning("提示", "未获取到漫画详情")
+            return
+        self._is_local_detail = False
+        self._current_view = "detail"
+        self._show_detail_view(detail)
+
+    def _show_detail_view(self, detail: ComicDetail) -> None:
+        self._clear_content()
+        self._current_detail = detail
+        self._chapter_list = detail.chapters
+        self._download_select_mode = False
+        self._selected_chapters.clear()
+        self._chapter_card_refs.clear()
+
+        canvas, inner, inner_id = self._make_scrollable_canvas(self._content)
+
+        # 信息区（固定最小宽度）
+        header_frame = Frame(inner, bg=COLORS["card_bg"], padx=20, pady=16)
+        header_frame.pack(padx=20, pady=(16, 0), anchor="center")
+        Frame(header_frame, bg=COLORS["card_bg"], height=0, width=DETAIL_MIN_WIDTH).pack(fill="x")
+
+        Label(header_frame, text=detail.title, font=("Microsoft YaHei UI", 16, "bold"),
+              bg=COLORS["card_bg"], fg=COLORS["text"]).pack(anchor="w", pady=(0, 8))
+
+        # 元信息标签
+        meta_frame = Frame(header_frame, bg=COLORS["card_bg"])
+        meta_frame.pack(anchor="w", fill="x", pady=(0, 8))
+        for meta in filter(None, [
+            f"作者: {detail.author}" if detail.author else "",
+            f"年份: {detail.year}" if detail.year else "",
+            f"地区: {detail.country}" if detail.country else "",
+            f"状态: {detail.status}" if detail.status else "",
+        ]):
+            Label(meta_frame, text=meta, bg=COLORS["tag_bg"], fg=COLORS["text_secondary"],
+                  padx=8, pady=2, font=("Microsoft YaHei UI", 9)).pack(side="left", padx=(0, 6))
+
+        if detail.tags:
+            tag_frame = Frame(header_frame, bg=COLORS["card_bg"])
+            tag_frame.pack(anchor="w", fill="x", pady=(0, 8))
+            for t in detail.tags[:8]:
+                Label(tag_frame, text=t, bg=COLORS["accent_light"], fg=COLORS["accent"],
+                      padx=8, pady=2, font=("Microsoft YaHei UI", 9)).pack(side="left", padx=(0, 4))
+
+        if detail.description:
+            desc = detail.description[:300] + "..." if len(detail.description) > 300 else detail.description
+            Label(header_frame, text=desc, wraplength=700, justify="left", bg=COLORS["card_bg"],
+                  fg=COLORS["text_secondary"], font=("Microsoft YaHei UI", 9)).pack(anchor="w", pady=(4, 0))
+
+        # 章节列表区域（固定最小宽度）
+        chapter_section = Frame(inner, bg=COLORS["card_bg"], padx=20, pady=16)
+        chapter_section.pack(padx=20, pady=(12, 16), anchor="center")
+        Frame(chapter_section, bg=COLORS["card_bg"], height=0, width=DETAIL_MIN_WIDTH).pack(fill="x")
+
+        # 标题 + 下载操作栏
+        ch_header = Frame(chapter_section, bg=COLORS["card_bg"])
+        ch_header.pack(fill="x", pady=(0, 12))
+        Label(ch_header, text=f"章节列表 (共{len(detail.chapters)}话)",
+              font=("Microsoft YaHei UI", 12, "bold"), bg=COLORS["card_bg"], fg=COLORS["text"]).pack(side="left")
+
+        # 下载操作按钮容器
+        self._dm_container = Frame(ch_header, bg=COLORS["card_bg"])
+        self._dm_container.pack(side="right")
+        self._dm_enter_btn = RoundedButton(
+            self._dm_container, text="下载选择", command=self._on_enter_download_mode,
+            width=80, height=28, radius=6, bg=COLORS["accent"], fg="#FFFFFF",
+            hover_bg=COLORS["accent_hover"], font=("Microsoft YaHei UI", 9))
+        self._dm_enter_btn.pack(side="right")
+        # 选择模式下的按钮（初始隐藏）
+        self._dm_cancel_btn = RoundedButton(
+            self._dm_container, text="取消下载", command=self._on_exit_download_mode,
+            width=80, height=28, radius=6, bg=COLORS["danger_light"], fg=COLORS["danger"],
+            hover_bg="#FECACA", font=("Microsoft YaHei UI", 9))
+        self._dm_download_btn = RoundedButton(
+            self._dm_container, text="下载漫画", command=self._on_download_selected,
+            width=80, height=28, radius=6, bg=COLORS["success"], fg="#FFFFFF",
+            hover_bg="#0EA572", font=("Microsoft YaHei UI", 9))
+        self._dm_invert_btn = RoundedButton(
+            self._dm_container, text="反选", command=self._on_invert_selection,
+            width=52, height=28, radius=6, bg=COLORS["tag_bg"], fg=COLORS["text"],
+            hover_bg=COLORS["chapter_btn_hover"], font=("Microsoft YaHei UI", 9))
+        self._dm_select_all_btn = RoundedButton(
+            self._dm_container, text="全选", command=self._on_select_all,
+            width=52, height=28, radius=6, bg=COLORS["tag_bg"], fg=COLORS["text"],
+            hover_bg=COLORS["chapter_btn_hover"], font=("Microsoft YaHei UI", 9))
+
+        # 章节按钮网格（直接使用 detail.chapters 顺序，各 spider 已保证从新到旧）
+        ch_grid = Frame(chapter_section, bg=COLORS["card_bg"])
+        ch_grid.pack(fill="x")
+        ch_cols = 5
+        for idx, ch in enumerate(detail.chapters):
+            r, c = idx // ch_cols, idx % ch_cols
+            is_downloaded = self._data_saver.chapter_exists(detail.source, detail.title, ch.title)
+            btn_bg = COLORS["success_light"] if is_downloaded else COLORS["chapter_btn"]
+            btn_fg = COLORS["success"] if is_downloaded else COLORS["text"]
+            btn_hover = COLORS["success_light_hover"] if is_downloaded else COLORS["chapter_btn_hover"]
+            btn = RoundedButton(
+                ch_grid, text=ch.title,
+                command=lambda i=idx: self._on_chapter_click(i, detail),
+                width=140, height=32, radius=6, bg=btn_bg, fg=btn_fg,
+                hover_bg=btn_hover, font=("Microsoft YaHei UI", 9))
+            btn.grid(row=r, column=c, padx=4, pady=4, sticky="ew")
+            self._chapter_card_refs[idx] = btn
+        for c in range(ch_cols):
+            ch_grid.grid_columnconfigure(c, weight=1)
+
+    def _on_chapter_click(self, idx: int, detail: ComicDetail) -> None:
+        ch = detail.chapters[idx]
+        if self._download_select_mode:
+            self._on_toggle_chapter_selected(idx)
+        else:
+            self._on_read_chapter(ch, detail)
+
+    # -- 下载模式 --
+
+    def _on_enter_download_mode(self) -> None:
+        self._download_select_mode = True
+        self._selected_chapters.clear()
+        # 隐藏入口按钮，显示操作按钮
+        self._dm_enter_btn.pack_forget()
+        self._dm_cancel_btn.pack(side="right", padx=(4, 0))
+        self._dm_download_btn.pack(side="right", padx=(4, 0))
+        self._dm_invert_btn.pack(side="right", padx=(4, 0))
+        self._dm_select_all_btn.pack(side="right", padx=(4, 0))
+
+    def _on_exit_download_mode(self) -> None:
+        self._download_select_mode = False
+        # 恢复所有选中按钮为原始颜色
+        for idx in list(self._selected_chapters):
+            if idx in self._chapter_card_refs:
+                btn = self._chapter_card_refs[idx]
+                btn._bg = COLORS["chapter_btn"]
+                btn._fg = COLORS["text"]
+                btn._draw_button(btn._bg)
+        self._selected_chapters.clear()
+        # 隐藏操作按钮，恢复入口按钮
+        self._dm_select_all_btn.pack_forget()
+        self._dm_invert_btn.pack_forget()
+        self._dm_download_btn.pack_forget()
+        self._dm_cancel_btn.pack_forget()
+        self._dm_enter_btn.pack(side="right")
+
+    def _on_toggle_chapter_selected(self, idx: int) -> None:
+        if idx not in self._chapter_card_refs:
+            return
+        btn = self._chapter_card_refs[idx]
+        # 已下载的不可选
+        detail = self._current_detail
+        if detail:
+            ch = detail.chapters[idx]
+            if self._data_saver.chapter_exists(detail.source, detail.title, ch.title):
+                return
+        if idx in self._selected_chapters:
+            self._selected_chapters.discard(idx)
+            btn._bg = COLORS["chapter_btn"]
+            btn._fg = COLORS["text"]
+            btn._draw_button(btn._bg)
+        else:
+            self._selected_chapters.add(idx)
+            btn._bg = "#1E3A5F"  # 深蓝色
+            btn._fg = "#FFFFFF"
+            btn._draw_button(btn._bg)
+
+    def _on_select_all(self) -> None:
+        detail = self._current_detail
+        if not detail:
+            return
+        for idx, ch in enumerate(detail.chapters):
+            if self._data_saver.chapter_exists(detail.source, detail.title, ch.title):
+                continue
+            if idx not in self._selected_chapters:
+                self._selected_chapters.add(idx)
+                if idx in self._chapter_card_refs:
+                    btn = self._chapter_card_refs[idx]
+                    btn._bg = "#1E3A5F"
+                    btn._fg = "#FFFFFF"
+                    btn._draw_button(btn._bg)
+
+    def _on_invert_selection(self) -> None:
+        detail = self._current_detail
+        if not detail:
+            return
+        for idx, ch in enumerate(detail.chapters):
+            if self._data_saver.chapter_exists(detail.source, detail.title, ch.title):
+                continue
+            if idx in self._selected_chapters:
+                self._selected_chapters.discard(idx)
+                if idx in self._chapter_card_refs:
+                    btn = self._chapter_card_refs[idx]
+                    btn._bg = COLORS["chapter_btn"]
+                    btn._fg = COLORS["text"]
+                    btn._draw_button(btn._bg)
+            else:
+                self._selected_chapters.add(idx)
+                if idx in self._chapter_card_refs:
+                    btn = self._chapter_card_refs[idx]
+                    btn._bg = "#1E3A5F"
+                    btn._fg = "#FFFFFF"
+                    btn._draw_button(btn._bg)
+
+    # ==================== 虚拟滚动阅读器 ====================
+
+    def _on_read_chapter(self, chapter: ChapterItem, detail: ComicDetail) -> None:
+        self._current_source = detail.source
+        self._current_detail = detail
+        self._reader_chapters = detail.chapters
+        idx = next((i for i, ch in enumerate(detail.chapters) if ch.chapter_id == chapter.chapter_id), 0)
+        self._reader_chapter_idx = idx
+        self._clear_content()
+        Label(self._content, text=f"加载中: {chapter.title}", bg=COLORS["bg"],
+              fg=COLORS["text_secondary"], font=("Microsoft YaHei UI", 14)).pack(expand=True)
+        threading.Thread(target=self._reader_load_thread, args=(chapter, idx), daemon=True).start()
+
+    def _reader_load_thread(self, chapter: ChapterItem, idx: int) -> None:
+        try:
+            if self._is_local_detail:
+                urls = self._load_local_chapter_images(chapter.chapter_id)
+            else:
+                urls = self._manager.get_chapter_images(self._current_source, chapter.chapter_id)
+            self._root.after(0, lambda: self._init_reader(urls, chapter.title, idx))
+        except QuotaExceededError as e:
+            msg = f"日图片配额已用完（{e.current}/{e.limit}页），请明天再试。"
+            self._root.after(0, lambda m=msg: messagebox.showwarning("配额超限", m))
+        except Exception as e:
+            msg = f"获取章节图片失败: {e}"
+            logger.error(msg)
+            self._root.after(0, lambda m=msg: messagebox.showerror("错误", m))
+
+    def _load_local_chapter_images(self, chapter_title: str) -> List[str]:
+        chapter_dir = os.path.join(start.DATA_DIR, self._local_comic_source, self._local_comic_title, chapter_title)
+        if not os.path.isdir(chapter_dir):
+            return []
+        return [os.path.join(chapter_dir, f) for f in sorted(os.listdir(chapter_dir))
+                if f.lower().endswith((".jpg", ".png", ".webp"))]
+
+    def _init_reader(self, urls: List[str], title: str, chapter_idx: int) -> None:
+        if not urls:
+            self._clear_content()
+            Label(self._content, text="该章节无图片", bg=COLORS["bg"],
+                  fg=COLORS["text_secondary"], font=("Microsoft YaHei UI", 14)).pack(expand=True)
+            return
+        self._current_view = "reader"
+        # 重置虚拟滚动状态
+        self._vs_image_urls = list(urls)
+        self._vs_image_cache.clear()
+        self._vs_loaded.clear()
+        self._vs_loading.clear()
+        self._vs_visible.clear()
+        self._vs_slot_canvas_ids.clear()
+        self._vs_slot_text_ids.clear()
+        self._vs_title_items = [(0, title)]
+        self._vs_title_ids.clear()
+        self._vs_next_loading = False
+        self._reader_chapter_idx = chapter_idx
+
+        total = len(urls)
+        self._vs_slot_heights = [PLACEHOLDER_HEIGHT + IMAGE_GAP] * total
+        self._vs_slot_heights[0] += CHAPTER_TITLE_HEIGHT
+        self._recalc_positions()
+
+        self._clear_content()
+
+        # 底部导航栏
+        nav_bar = Frame(self._content, bg=COLORS["topbar_bg"], pady=6)
+        nav_bar.pack(side="bottom", fill="x")
+        Frame(self._content, bg=COLORS["border"], height=1).pack(side="bottom", fill="x")
+        nav_inner = Frame(nav_bar, bg=COLORS["topbar_bg"])
+        nav_inner.pack()
+        RoundedButton(nav_inner, text="上一章", command=self._on_reader_prev, width=80, height=30, radius=6,
+                      bg=COLORS["tag_bg"], fg=COLORS["text"], hover_bg=COLORS["chapter_btn_hover"],
+                      font=("Microsoft YaHei UI", 9)).pack(side="left", padx=(0, 12))
+        RoundedButton(nav_inner, text="目录", command=self._on_back, width=64, height=30, radius=6,
+                      bg=COLORS["accent"], fg="#FFFFFF", hover_bg=COLORS["accent_hover"],
+                      font=("Microsoft YaHei UI", 9)).pack(side="left", padx=(0, 12))
+        RoundedButton(nav_inner, text="下一章", command=self._on_reader_next, width=80, height=30, radius=6,
+                      bg=COLORS["tag_bg"], fg=COLORS["text"], hover_bg=COLORS["chapter_btn_hover"],
+                      font=("Microsoft YaHei UI", 9)).pack(side="left")
+
+        # Canvas
+        self._reader_canvas = Canvas(self._content, highlightthickness=0, bg=COLORS["bg"])
+        reader_scroll = Scrollbar(self._content, command=self._reader_canvas.yview)
+        self._reader_canvas.configure(yscrollcommand=reader_scroll.set)
+        self._reader_canvas.pack(side="left", fill="both", expand=True)
+        reader_scroll.pack(side="right", fill="y")
+        self._reader_canvas.bind("<Configure>", self._on_vs_configure)
+        self._reader_canvas.bind_all("<MouseWheel>", self._on_vs_scroll)
+
+        self._update_vs_scrollregion()
+        self._render_vs()
+        self._trigger_vs_preload()
+
+    # -- 虚拟滚动核心 --
+
+    def _recalc_positions(self) -> None:
+        self._vs_slot_y = []
+        y = 0
+        for h in self._vs_slot_heights:
+            self._vs_slot_y.append(y)
+            y += h
+
+    def _get_vs_total_height(self) -> int:
+        if not self._vs_slot_y:
+            return 0
+        return self._vs_slot_y[-1] + self._vs_slot_heights[-1]
+
+    def _update_vs_scrollregion(self) -> None:
+        if not self._reader_canvas:
+            return
+        total_h = self._get_vs_total_height()
+        w = self._reader_canvas.winfo_width() or start.WINDOW_WIDTH
+        self._reader_canvas.configure(scrollregion=(0, 0, w, total_h))
+
+    def _get_vs_visible_range(self) -> Tuple[int, int]:
+        if not self._reader_canvas:
+            return (0, 0)
+        total_h = self._get_vs_total_height()
+        if total_h == 0:
+            return (0, 0)
+        yv = self._reader_canvas.yview()
+        return (int(yv[0] * total_h), int(yv[1] * total_h))
+
+    def _get_vs_visible_indices(self) -> Tuple[int, int]:
+        if not self._vs_slot_y:
+            return (0, 0)
+        y_top, y_bot = self._get_vs_visible_range()
+        total = len(self._vs_slot_y)
+        lo, hi = 0, total
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if self._vs_slot_y[mid] + self._vs_slot_heights[mid] <= y_top:
+                lo = mid + 1
+            else:
+                hi = mid
+        first = lo
+        lo, hi = first, total
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if self._vs_slot_y[mid] >= y_bot:
+                hi = mid
+            else:
+                lo = mid + 1
+        last = lo
+        return (max(0, first - BUFFER_PAGES), min(total, last + BUFFER_PAGES))
+
+    def _render_vs(self) -> None:
+        if not self._reader_canvas or not self._vs_slot_y:
+            return
+        first, last = self._get_vs_visible_indices()
+        needed = set(range(first, last))
+        # 移除
+        for idx in (self._vs_visible - needed):
+            if idx in self._vs_slot_canvas_ids:
+                self._reader_canvas.delete(self._vs_slot_canvas_ids.pop(idx))
+            if idx in self._vs_slot_text_ids:
+                self._reader_canvas.delete(self._vs_slot_text_ids.pop(idx))
+        self._vs_visible -= (self._vs_visible - needed)
+        # 添加
+        cw = self._reader_canvas.winfo_width()
+        cx = (cw // 2) if cw > 100 else start.WINDOW_WIDTH // 2
+        for idx in (needed - self._vs_visible):
+            if idx >= len(self._vs_slot_y):
+                continue
+            y = self._vs_slot_y[idx]
+            url = self._vs_image_urls[idx]
+            if url in self._vs_image_cache:
+                photo = self._vs_image_cache[url]
+                item_id = self._reader_canvas.create_image(cx, y + self._vs_slot_heights[idx] // 2,
+                                                           image=photo, anchor="center")
+                self._vs_slot_canvas_ids[idx] = item_id
+            else:
+                text_y = y + self._vs_slot_heights[idx] // 2
+                t = f"第{idx+1}页 加载中..." if idx in self._vs_loading else f"第{idx+1}页"
+                tid = self._reader_canvas.create_text(cx, text_y, text=t, fill=COLORS["text_secondary"],
+                                                      font=("Microsoft YaHei UI", 10))
+                self._vs_slot_text_ids[idx] = tid
+        self._vs_visible |= (needed - self._vs_visible)
+        # 渲染章节标题
+        y_top, y_bot = self._get_vs_visible_range()
+        cw = self._reader_canvas.winfo_width()
+        cx = (cw // 2) if cw > 100 else start.WINDOW_WIDTH // 2
+        for title_y, title_text in self._vs_title_items:
+            if y_top - 100 <= title_y <= y_bot + 100:
+                if title_y not in self._vs_title_ids:
+                    tid = self._reader_canvas.create_text(cx, title_y + CHAPTER_TITLE_HEIGHT // 2,
+                                                          text=f"——— {title_text} ———",
+                                                          fill=COLORS["accent"], font=("Microsoft YaHei UI", 11, "bold"))
+                    self._vs_title_ids[title_y] = tid
+            else:
+                if title_y in self._vs_title_ids:
+                    self._reader_canvas.delete(self._vs_title_ids.pop(title_y))
+
+    def _force_redraw_vs(self) -> None:
+        if not self._reader_canvas:
+            return
+        for idx in list(self._vs_visible):
+            if idx in self._vs_slot_canvas_ids:
+                self._reader_canvas.delete(self._vs_slot_canvas_ids.pop(idx))
+            if idx in self._vs_slot_text_ids:
+                self._reader_canvas.delete(self._vs_slot_text_ids.pop(idx))
+        for ty in list(self._vs_title_ids):
+            self._reader_canvas.delete(self._vs_title_ids.pop(ty))
+        self._vs_visible.clear()
+        self._render_vs()
+
+    def _on_vs_configure(self, event) -> None:
+        if self._reader_canvas:
+            self._update_vs_scrollregion()
+            self._force_redraw_vs()
+
+    def _on_vs_scroll(self, event) -> None:
+        if self._current_view != "reader" or not self._reader_canvas:
+            return
+        self._reader_canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+        self._render_vs()
+        self._trigger_vs_preload()
+
+    def _trigger_vs_preload(self) -> None:
+        if not self._reader_canvas or not self._vs_slot_y:
+            return
+        total = len(self._vs_image_urls)
+        first, last = self._get_vs_visible_indices()
+        pf = max(0, first - start.PRELOAD_PAGES // 4)
+        pl = min(total, last + start.PRELOAD_PAGES // 2)
+        for i in range(pf, pl):
+            self._enqueue_reader_image(i)
+        # 检查是否到底加载下一章
+        y_top, y_bot = self._get_vs_visible_range()
+        total_h = self._get_vs_total_height()
+        if total_h > 0 and y_bot >= total_h * 0.90 and not self._vs_next_loading:
+            if len(self._vs_loaded) >= total * 0.85:
+                self._load_next_chapter_vs()
+
+    def _enqueue_reader_image(self, index: int) -> None:
+        if index in self._vs_loaded or index in self._vs_loading:
+            return
+        if index >= len(self._vs_image_urls):
+            return
+        self._vs_loading.add(index)
+        self._image_executor.submit(self._download_reader_image, index)
+
+    def _download_reader_image(self, index: int) -> None:
+        try:
+            url = self._vs_image_urls[index]
+            if self._is_local_detail and os.path.isfile(url):
+                with open(url, "rb") as f:
+                    data = f.read()
+            else:
+                resp = self._fetch_image(url)
+                data = resp.content
+            self._image_queue.put((index, data, None))
+        except Exception:
+            self._image_queue.put((index, None, True))
+
+    def _process_reader_images(self) -> None:
+        processed = 0
+        try:
+            while processed < 5:
+                index, data, error = self._image_queue.get_nowait()
+                if error or data is None:
+                    self._vs_loading.discard(index)
+                else:
+                    self._on_reader_image_loaded(index, data)
+                processed += 1
+        except queue.Empty:
+            pass
+        self._root.after(100, self._process_reader_images)
+
+    def _on_reader_image_loaded(self, index: int, img_data: bytes) -> None:
+        try:
+            img = Image.open(BytesIO(img_data))
+            cw = READER_IMAGE_WIDTH
+            if self._reader_canvas:
+                w = self._reader_canvas.winfo_width()
+                if w > 100:
+                    cw = min(READER_IMAGE_WIDTH, w - 40)
+            ratio = cw / img.width
+            new_h = int(img.height * ratio)
+            img = img.resize((cw, new_h), Image.Resampling.LANCZOS)
+            photo = ImageTk.PhotoImage(img)
+            url = self._vs_image_urls[index]
+            self._vs_image_cache[url] = photo
+            self._vs_loaded.add(index)
+            self._vs_loading.discard(index)
+            # 更新高度
+            old_h = self._vs_slot_heights[index]
+            new_slot_h = new_h + IMAGE_GAP
+            changed = (new_slot_h != old_h)
+            if changed:
+                self._vs_slot_heights[index] = new_slot_h
+                self._recalc_positions()
+                self._update_vs_scrollregion()
+            if index in self._vs_visible:
+                if index in self._vs_slot_canvas_ids:
+                    self._reader_canvas.delete(self._vs_slot_canvas_ids.pop(index))
+                if index in self._vs_slot_text_ids:
+                    self._reader_canvas.delete(self._vs_slot_text_ids.pop(index))
+                self._vs_visible.discard(index)
+            if changed:
+                self._force_redraw_vs()
+            else:
+                self._render_vs()
+        except Exception as e:
+            logger.debug(f"渲染阅读器图片失败[{index}]: {e}")
+            self._vs_loading.discard(index)
+
+    def _load_next_chapter_vs(self) -> None:
+        if self._reader_chapter_idx - 1 < 0:
+            return
+        self._vs_next_loading = True
+        next_idx = self._reader_chapter_idx - 1
+        next_ch = self._reader_chapters[next_idx]
+        threading.Thread(target=self._reader_next_thread, args=(next_ch, next_idx), daemon=True).start()
+
+    def _reader_next_thread(self, chapter: ChapterItem, idx: int) -> None:
+        try:
+            if self._is_local_detail:
+                urls = self._load_local_chapter_images(chapter.chapter_id)
+            else:
+                urls = self._manager.get_chapter_images(self._current_source, chapter.chapter_id)
+            self._root.after(0, lambda: self._append_chapter_vs(urls, chapter.title, idx))
+        except Exception as e:
+            logger.debug(f"预加载下一章失败: {e}")
+            self._vs_next_loading = False
+
+    def _append_chapter_vs(self, urls: List[str], title: str, chapter_idx: int) -> None:
+        if not urls:
+            self._vs_next_loading = False
+            return
+        current_h = self._get_vs_total_height()
+        self._vs_title_items.append((current_h, title))
+        offset = len(self._vs_image_urls)
+        self._vs_image_urls.extend(urls)
+        for i in range(len(urls)):
+            h = PLACEHOLDER_HEIGHT + IMAGE_GAP
+            if i == 0:
+                h += CHAPTER_TITLE_HEIGHT
+            self._vs_slot_heights.append(h)
+        self._recalc_positions()
+        self._update_vs_scrollregion()
+        self._reader_chapter_idx = chapter_idx
+        self._vs_next_loading = False
+        self._trigger_vs_preload()
+
+    def _on_reader_prev(self) -> None:
+        if self._reader_chapter_idx + 1 >= len(self._reader_chapters):
+            messagebox.showinfo("提示", "已是第一章")
+            return
+        prev_idx = self._reader_chapter_idx + 1
+        ch = self._reader_chapters[prev_idx]
+        self._cleanup_reader()
+        self._clear_content()
+        Label(self._content, text=f"加载中: {ch.title}", bg=COLORS["bg"],
+              fg=COLORS["text_secondary"], font=("Microsoft YaHei UI", 14)).pack(expand=True)
+        threading.Thread(target=self._reader_load_thread, args=(ch, prev_idx), daemon=True).start()
+
+    def _on_reader_next(self) -> None:
+        if self._reader_chapter_idx - 1 < 0:
+            messagebox.showinfo("提示", "已是最后一章")
+            return
+        next_idx = self._reader_chapter_idx - 1
+        ch = self._reader_chapters[next_idx]
+        self._cleanup_reader()
+        self._clear_content()
+        Label(self._content, text=f"加载中: {ch.title}", bg=COLORS["bg"],
+              fg=COLORS["text_secondary"], font=("Microsoft YaHei UI", 14)).pack(expand=True)
+        threading.Thread(target=self._reader_load_thread, args=(ch, next_idx), daemon=True).start()
+
+    def _cleanup_reader(self) -> None:
+        self._vs_image_urls.clear()
+        self._vs_image_cache.clear()
+        self._vs_loaded.clear()
+        self._vs_loading.clear()
+        self._vs_visible.clear()
+        self._vs_slot_canvas_ids.clear()
+        self._vs_slot_text_ids.clear()
+        self._vs_title_items.clear()
+        self._vs_title_ids.clear()
+        self._vs_slot_heights.clear()
+        self._vs_slot_y.clear()
+        self._vs_next_loading = False
+        self._reader_canvas = None
+
+    # ==================== 下载 ====================
+
+    def _on_download_selected(self) -> None:
+        if not self._selected_chapters:
+            messagebox.showwarning("未选择", "请先选择要下载的章节")
+            return
+        detail = self._current_detail
+        selected = [detail.chapters[i] for i in sorted(self._selected_chapters)]
+        if not messagebox.askyesno("确认", f"将下载 {len(selected)} 个章节，继续?"):
+            return
+        self._download_select_mode = False
+        self._selected_chapters.clear()
+        threading.Thread(target=self._download_chapters_thread,
+                         args=(selected, detail.title, detail.source), daemon=True).start()
+
+    def _download_chapters_thread(self, chapters: List[ChapterItem], title: str, source: str) -> None:
+        success, failed, skipped = 0, 0, 0
+        total = len(chapters)
+        logger.info(f"开始下载《{title}》，共 {total} 章")
+        self._save_comic_cover_and_info(title)
+        for i, ch in enumerate(chapters):
+            if self._data_saver.chapter_exists(source, title, ch.title):
+                skipped += 1
+                logger.info(f"《{title}》-{ch.title} 已存在，跳过")
+                continue
+            try:
+                urls = self._manager.get_chapter_images(source, ch.chapter_id)
+                if not urls:
+                    logger.warning(f"《{title}》-{ch.title} 无图片，跳过")
+                    failed += 1
+                    continue
+                logger.info(f"《{title}》-{ch.title} 开始下载 (共{len(urls)}页) [进度: {i + 1 - skipped}/{total - skipped}]")
+                image_bytes = asyncio.run(
+                    self._download_images_async(urls, title, ch.title))
+                self._data_saver.save_chapter_images(source, title, ch.title, image_bytes)
+                success += 1
+                logger.info(f"《{title}》-{ch.title} 下载完成 ({len(urls)}/{len(urls)}页)")
+            except QuotaExceededError as e:
+                msg = f"配额超限（{e.current}/{e.limit}页），请明天再试。"
+                self._root.after(0, lambda m=msg: messagebox.showwarning("配额超限", m))
+                logger.warning(f"《{title}》-{ch.title} 下载中断: {msg}")
+                failed += 1
+                break
+            except Exception as e:
+                logger.error(f"《{title}》-{ch.title} 下载失败: {e}")
+                failed += 1
+        logger.info(f"下载完成: 成功 {success} / 失败 {failed} / 跳过 {skipped}")
+        self._root.after(0, lambda: messagebox.showinfo(
+            "下载完成", f"成功: {success}\n失败: {failed}\n跳过: {skipped}"))
+
+    async def _download_images_async(self, urls: List[str], title: str, ch_title: str) -> List[bytes]:
+        sem = asyncio.Semaphore(start.DOWNLOAD_CONCURRENCY)
+
+        async def _download_one(idx: int, url: str) -> Tuple[int, bytes]:
+            async with sem:
+                loop = asyncio.get_running_loop()
+                resp = await loop.run_in_executor(None, self._fetch_image, url)
+                logger.info(f"{title}-{ch_title}-p{idx + 1}")
+                return idx, resp.content
+
+        tasks = [_download_one(i, url) for i, url in enumerate(urls)]
+        results = await asyncio.gather(*tasks)
+        results.sort(key=lambda x: x[0])
+        return [r[1] for r in results]
+
+    def _save_comic_cover_and_info(self, title: str) -> None:
+        d = self._current_detail
+        if not d:
+            return
+        try:
+            if d.cover_url:
+                resp = self._fetch_image(d.cover_url)
+                self._data_saver.save_cover_image(self._current_source, title, resp.content)
+        except Exception:
+            pass
+        try:
+            self._data_saver.save_comic_info(self._current_source, title, {
+                "title": d.title, "comic_id": d.comic_id, "author": d.author,
+                "cover_url": d.cover_url, "description": d.description,
+                "tags": d.tags, "country": d.country, "year": d.year,
+                "status": d.status, "source": d.source, "chapters_count": len(d.chapters)})
+        except Exception:
+            pass
+
+    # ==================== 网络请求 ====================
+
+    def _fetch_image(self, url: str):
+        referer = "https://komiic.com" if "komiic.com" in url else "https://mycomic.com"
+        headers = {"User-Agent": start.USER_AGENT, "Referer": referer}
+        spider = self._manager.get(self._current_source)
+        if spider:
+            headers.update(spider.get_image_headers(url))
+        if "komiic.com" in url:
+            resp = std_requests.get(url, headers=headers, timeout=start.REQUEST_TIMEOUT)
+        else:
+            resp = cf_requests.get(url, headers=headers, timeout=start.REQUEST_TIMEOUT, impersonate="chrome120")
+        resp.raise_for_status()
+        return resp
+
+    # ==================== 后台队列 ====================
+
+    def _start_pollers(self) -> None:
+        self._process_reader_images()
+        self._process_cover_results()
+
+    def _process_cover_results(self) -> None:
+        try:
+            while True:
+                comic_id, data, label = self._cover_queue.get_nowait()
+                try:
+                    img = Image.open(BytesIO(data))
+                    img.thumbnail((CARD_WIDTH - 10, 200), Image.LANCZOS)
+                    photo = ImageTk.PhotoImage(img)
+                    self._cover_cache[comic_id] = photo
+                    if label.winfo_exists():
+                        label.config(image=photo, text="")
+                        label.image = photo
+                except Exception:
+                    pass
+        except queue.Empty:
+            pass
+        self._root.after(200, self._process_cover_results)
+
+    # ==================== 通用工具 ====================
+
+    def _make_scrollable_canvas(self, parent: Frame) -> Tuple[Canvas, Frame, int]:
+        canvas = Canvas(parent, bg=COLORS["bg"], highlightthickness=0)
+        scrollbar = Scrollbar(parent, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=scrollbar.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+        inner = Frame(canvas, bg=COLORS["bg"])
+        inner_id = canvas.create_window((0, 0), window=inner, anchor="n")
+        inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+
+        def _on_resize(event, c=canvas, iid=inner_id):
+            c.coords(iid, event.width // 2, 0)
+            c.itemconfig(iid, width=event.width)
+        canvas.bind("<Configure>", _on_resize)
+
+        def _on_wheel(e, c=canvas):
+            if e.delta > 0 and c.yview()[0] <= 0:
+                return
+            if e.delta < 0 and c.yview()[1] >= 1.0:
+                return
+            c.yview_scroll(int(-1 * (e.delta / 120)), "units")
+        canvas.bind_all("<MouseWheel>", _on_wheel)
+        return canvas, inner, inner_id
+
+    def run(self) -> None:
+        self._root.mainloop()
