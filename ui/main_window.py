@@ -22,6 +22,7 @@ from core.mycomic.mycomic_spider import MycomicSpider
 from core.komiic.komiic_spider import KomiicSpider, QuotaExceededError
 from core.mangabz.mangabz_spider import MangabzSpider
 from core.gmh.gmh_spider import GmhSpider
+from core.baozimh.baozimh_spider import BaozimhSpider
 from core.patternrecognition.patternrecognition_spider import PatternRecognitionSpider
 from models.comic_item import ComicItem
 from models.comic_detail import ComicDetail, ChapterItem
@@ -248,6 +249,9 @@ class MainWindow:
                 timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT))
         if start.SOURCES.get("gmh", {}).get("enabled", False):
             self._manager.register(GmhSpider(
+                timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT))
+        if start.SOURCES.get("baozimh", {}).get("enabled", False):
+            self._manager.register(BaozimhSpider(
                 timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT))
 
     # ==================== 顶部栏 ====================
@@ -1604,6 +1608,8 @@ class MainWindow:
             referer = ""
         elif "mangabz.com" in url:
             referer = "https://www.mangabz.com/"
+        elif "baozimh.org" in url:
+            referer = "https://baozimh.org/"
         elif "g-mh.online" in url or "1.6wm.top" in url or "g-mh.org" in url:
             referer = "https://m.g-mh.org/"
         else:

@@ -37,6 +37,10 @@ SOURCES: dict = {
         "name": "G社漫画",
         "enabled": True,
     },
+    "baozimh": {
+        "name": "包子漫画",
+        "enabled": True,
+    },
 }
 
 # --- 运行模式 ---
