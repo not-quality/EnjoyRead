@@ -6,10 +6,11 @@ EnjoyRead 是一个多源漫画爬虫阅读器，支持从多个漫画网站获�
 
 已接入数据源：
 
-| 源 | 架构 | 数据获取方式 |
-|----|------|-------------|
-| **MYCOMIC** | SSR 服务端渲染 | HTML 解析 (BeautifulSoup)，Cloudflare 绕过 (curl_cffi) |
-| **KOMIIC** | SPA 前后端分离 | GraphQL API + Ticket 图片鉴权 + Cookie 登录 |
+| 源 | 架构 | 数据获取方式 | 首页 |
+|----|------|-------------|------|
+| **MYCOMIC** | SSR 服务端渲染 | HTML 解析 (BeautifulSoup)，Cloudflare 绕过 (curl_cffi) | <https://mycomic.com> |
+| **KOMIIC** | SPA 前后端分离 | GraphQL API + Ticket 图片鉴权 + Cookie 登录 | <https://komiic.com> |
+| **178漫画** | SSR 服务端渲染 | HTML 解析 (BeautifulSoup)，章节图来自 `content.mkzcdn.com` | <https://www.patternrecognition.cn/> |
 
 ---
 
@@ -45,6 +46,10 @@ EnjoyRead/
 │   │   ├── __init__.py
 │   │   ├── komiic_spider.py    # komiic GraphQL 爬虫 (支持 Cookie)
 │   │   └── komiic_parser.py    # komiic JSON 解析器
+│   ├── patternrecognition/
+│   │   ├── __init__.py
+│   │   ├── patternrecognition_spider.py   # 178漫画 HTML 爬虫
+│   │   └── patternrecognition_parser.py   # 178漫画 HTML 解析器
 │   └── mycomic/
 │       ├── __init__.py
 │       ├── mycomic_spider.py   # mycomic SSR 爬虫
@@ -138,6 +143,8 @@ class ChapterItem:
     url: str
 ```
 
+说明：章节列表统一按“从新到旧”排序，阅读器的上一章/下一章逻辑依赖该顺序。`patternrecognition` 的阅读页 URL 需要同时包含漫画 ID 和章节 ID，因此该源的 `chapter_id` 使用 `{book_id}/{chapter_id}` 格式，例如 `7/366917`。
+
 ### Cookie 管理
 
 `resource/cookie/cookies.json` 持久化存储各网站的 Cookie，结构如下：
@@ -164,6 +171,16 @@ GraphQL 返回 errors 或图片返回 401
 ```
 
 Komiic 的 `access-token` (JWT) 有效期 **24 小时**，过期后需在「我的配置」页面重新填入。
+
+### 数据源实现要点
+
+| 源标识 | 显示名 | 搜索入口 | 详情入口 | 章节图片 |
+|--------|--------|----------|----------|----------|
+| `mycomic` | MYCOMIC | `/comics?q={keyword}` | `/comics/{comic_id}` | 章节页 HTML 中的 `biccam.com` 图片 |
+| `komiic` | KOMIIC | GraphQL `searchComicAndAuthorQuery` | GraphQL `comicById` + `chaptersByComicId` | GraphQL `imagesByChapterId` + `getImageTickets` |
+| `patternrecognition` | 178漫画 | `/search/{keyword}/` | `/book/{comic_id}/` | `/chapter/{book_id}/{chapter_id}.html` 中 `.comicpage img[data-original]` |
+
+`patternrecognition` 对应站点为 `https://www.patternrecognition.cn/`。该站搜索页和详情页均为服务端渲染 HTML；章节图片 URL 来自 `content.mkzcdn.com`，请求时不要附带 `Referer`，否则会返回 403。
 
 ### 数据流
 
@@ -203,7 +220,11 @@ SpiderManager.get_detail(source, comic_id)
 
 ```python
 # --- 数据源 ---
-SOURCES = {"mycomic": {...}, "komiic": {...}}
+SOURCES = {
+    "mycomic": {...},
+    "komiic": {...},
+    "patternrecognition": {...},
+}
 
 # --- 运行模式 ---
 MODE = "gui"
@@ -254,6 +275,7 @@ DOWNLOAD_CONCURRENCY = 4    # 下载并发数
 - **请求重试退避** — 图片下载遇到 429 (限流) / 401 (未授权) 自动等待后重试
 - **空目录防护** — 下载失败不会产生空目录，`chapter_exists` 检查目录内是否有图片文件
 - **日志区分来源** — `从网络提取到 N 张漫画图片` vs `从本地提取到 N 张漫画图片`
+- **按源定制图片请求头** — Komiic 图片带 `x-image-ticket`，178漫画封面带站内 Referer，`content.mkzcdn.com` 章节图不发送 Referer 以避免 403
 
 ---
 

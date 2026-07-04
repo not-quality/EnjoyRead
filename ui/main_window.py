@@ -20,6 +20,7 @@ import start
 from src.spider.spider_manager import SpiderManager
 from core.mycomic.mycomic_spider import MycomicSpider
 from core.komiic.komiic_spider import KomiicSpider, QuotaExceededError
+from core.patternrecognition.patternrecognition_spider import PatternRecognitionSpider
 from models.comic_item import ComicItem
 from models.comic_detail import ComicDetail, ChapterItem
 from store.data_saver import DataSaver
@@ -237,6 +238,9 @@ class MainWindow:
             self._manager.register(KomiicSpider(
                 timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT,
                 cookie_manager=self._cookie_manager))
+        if start.SOURCES.get("patternrecognition", {}).get("enabled", False):
+            self._manager.register(PatternRecognitionSpider(
+                timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT))
 
     # ==================== 顶部栏 ====================
 
@@ -1327,6 +1331,11 @@ class MainWindow:
                 index, data, error = self._image_queue.get_nowait()
                 if error or data is None:
                     self._vs_loading.discard(index)
+                    if self._reader_canvas and index in self._vs_slot_text_ids:
+                        self._reader_canvas.itemconfig(
+                            self._vs_slot_text_ids[index],
+                            text=f"第{index+1}页 加载失败",
+                        )
                 else:
                     self._on_reader_image_loaded(index, data)
                 processed += 1
@@ -1565,11 +1574,24 @@ class MainWindow:
     # ==================== 网络请求 ====================
 
     def _fetch_image(self, url: str):
-        referer = "https://komiic.com" if "komiic.com" in url else "https://mycomic.com"
-        headers = {"User-Agent": start.USER_AGENT, "Referer": referer}
+        if "komiic.com" in url:
+            referer = "https://komiic.com"
+        elif "patternrecognition.cn" in url:
+            referer = "https://www.patternrecognition.cn/"
+        elif "content.mkzcdn.com" in url:
+            referer = ""
+        else:
+            referer = "https://mycomic.com"
+        headers = {"User-Agent": start.USER_AGENT}
+        if referer:
+            headers["Referer"] = referer
         spider = self._manager.get(self._current_source)
         if spider:
-            headers.update(spider.get_image_headers(url))
+            for key, value in spider.get_image_headers(url).items():
+                if value:
+                    headers[key] = value
+                else:
+                    headers.pop(key, None)
         session = spider.get_http_session() if spider else None
         for attempt in range(start.REQUEST_RETRY):
             try:

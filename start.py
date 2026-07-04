@@ -25,6 +25,10 @@ SOURCES: dict = {
         "name": "KOMIIC",
         "enabled": True,
     },
+    "patternrecognition": {
+        "name": "178漫画",
+        "enabled": True,
+    },
 }
 
 # --- 运行模式 ---
