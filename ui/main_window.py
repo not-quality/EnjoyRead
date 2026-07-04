@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import queue
+import re
 import threading
 import time
 from io import BytesIO
@@ -14,7 +15,7 @@ from typing import List, Optional, Dict, Set, Tuple
 from PIL import Image, ImageTk, ImageDraw
 from curl_cffi import requests as cf_requests
 import requests as std_requests
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 
 import start
 from src.spider.spider_manager import SpiderManager
@@ -35,7 +36,7 @@ logger: logging.Logger = logging.getLogger(__name__)
 MAX_CONCURRENT_IMAGE: int = 4
 BUFFER_PAGES: int = 3
 PLACEHOLDER_HEIGHT: int = 600
-IMAGE_GAP: int = 12
+IMAGE_GAP: int = 0
 CHAPTER_TITLE_HEIGHT: int = 40
 READER_IMAGE_WIDTH: int = 800
 CARD_WIDTH: int = 160
@@ -44,7 +45,7 @@ DETAIL_MIN_WIDTH: int = 760
 COLLAPSE_ROWS: int = 2  # 搜索结果每源默认显示行数
 
 # ========== 主题色彩 ==========
-COLORS = {
+LIGHT_COLORS = {
     "bg": "#FAFBFC",
     "card_bg": "#FFFFFF",
     "topbar_bg": "#FFFFFF",
@@ -69,6 +70,34 @@ COLORS = {
     "shadow": "#D0D5DD",
     "card_hover_fill": "#F3F4F6",
 }
+
+EYE_COLORS = {
+    "bg": "#181A1D",
+    "card_bg": "#23262A",
+    "topbar_bg": "#202327",
+    "border": "#343941",
+    "text": "#E5E7EB",
+    "text_secondary": "#A8B0BB",
+    "accent": "#7AA2F7",
+    "accent_hover": "#5F86D8",
+    "accent_light": "#1F314F",
+    "tag_bg": "#2C3036",
+    "success": "#34D399",
+    "success_light": "#18382D",
+    "success_light_hover": "#1F4A3A",
+    "danger": "#F87171",
+    "danger_light": "#3A2024",
+    "chapter_btn": "#2A2E34",
+    "chapter_btn_hover": "#363C45",
+    "nav_bg": "#1E2125",
+    "nav_active_bg": "#3E5F9E",
+    "nav_active_fg": "#FFFFFF",
+    "nav_hover_bg": "#2A2F36",
+    "shadow": "#111317",
+    "card_hover_fill": "#2B3037",
+}
+
+COLORS = LIGHT_COLORS.copy()
 
 
 # ========== 圆角按钮组件 ==========
@@ -174,14 +203,14 @@ class MainWindow:
         self._root.geometry(f"{start.WINDOW_WIDTH}x{start.WINDOW_HEIGHT}")
         self._root.minsize(900, 600)
         self._root.configure(bg=COLORS["bg"])
+        self._eye_mode: bool = False
 
         self._manager: SpiderManager = SpiderManager()
         self._data_saver: DataSaver = DataSaver(resource_dir=start.RESOURCE_DIR, data_dir=start.DATA_DIR)
         self._cookie_manager: CookieManager = CookieManager(cookie_dir=start.COOKIE_DIR)
 
         self._cover_cache: Dict[str, ImageTk.PhotoImage] = {}
-        placeholder_img = Image.new("RGB", (CARD_WIDTH - 10, 180), (220, 224, 230))
-        self._cover_placeholder: ImageTk.PhotoImage = ImageTk.PhotoImage(placeholder_img)
+        self._cover_placeholder: ImageTk.PhotoImage = self._make_cover_placeholder()
         self._local_cover_cache: Dict[str, ImageTk.PhotoImage] = {}
         self._image_executor: ThreadPoolExecutor = ThreadPoolExecutor(max_workers=start.DOWNLOAD_CONCURRENCY)
         self._cover_executor: ThreadPoolExecutor = ThreadPoolExecutor(max_workers=8)
@@ -196,6 +225,8 @@ class MainWindow:
         self._source_buttons: Dict[str, RoundedButton] = {}
         self._current_detail: Optional[ComicDetail] = None
         self._search_results: Dict[str, List[ComicItem]] = {}
+        self._search_statuses: Dict[str, str] = {}
+        self._search_token: int = 0
         self._expanded_sources: Set[str] = set()
         self._list_canvas: Optional[Canvas] = None
         self._chapter_list: List[ChapterItem] = []
@@ -233,6 +264,11 @@ class MainWindow:
         self._build_main_area()
         self._start_pollers()
 
+    def _make_cover_placeholder(self) -> ImageTk.PhotoImage:
+        color = (48, 52, 60) if self._eye_mode else (220, 224, 230)
+        placeholder_img = Image.new("RGB", (CARD_WIDTH - 10, 180), color)
+        return ImageTk.PhotoImage(placeholder_img)
+
     def _setup_spiders(self) -> None:
         if start.SOURCES.get("mycomic", {}).get("enabled", False):
             self._manager.register(MycomicSpider(
@@ -257,11 +293,12 @@ class MainWindow:
     # ==================== 顶部栏 ====================
 
     def _build_topbar(self) -> None:
-        topbar_wrapper: Frame = Frame(self._root, bg=COLORS["topbar_bg"])
-        topbar_wrapper.pack(fill="x", side="top")
-        topbar: Frame = Frame(topbar_wrapper, bg=COLORS["topbar_bg"], padx=16, pady=10)
+        self._source_buttons.clear()
+        self._topbar_wrapper: Frame = Frame(self._root, bg=COLORS["topbar_bg"])
+        self._topbar_wrapper.pack(fill="x", side="top")
+        topbar: Frame = Frame(self._topbar_wrapper, bg=COLORS["topbar_bg"], padx=16, pady=10)
         topbar.pack(fill="x")
-        Frame(topbar_wrapper, bg=COLORS["border"], height=1).pack(fill="x")
+        Frame(self._topbar_wrapper, bg=COLORS["border"], height=1).pack(fill="x")
 
         # 左：数据源多选标签
         Label(topbar, text="数据源", bg=COLORS["topbar_bg"], fg=COLORS["text_secondary"],
@@ -289,10 +326,11 @@ class MainWindow:
 
         search_frame: Frame = Frame(topbar, bg=COLORS["border"], padx=1, pady=1)
         search_frame.pack(side="right")
-        search_inner: Frame = Frame(search_frame, bg="#FFFFFF")
+        search_inner: Frame = Frame(search_frame, bg=COLORS["card_bg"])
         search_inner.pack(fill="both", expand=True)
         self._search_entry: Entry = Entry(search_inner, width=28, font=("Microsoft YaHei UI", 10),
-                                          relief="flat", bg="#FFFFFF", fg=COLORS["text"])
+                                          relief="flat", bg=COLORS["card_bg"], fg=COLORS["text"],
+                                          insertbackground=COLORS["text"])
         self._search_entry.pack(padx=8, pady=4)
         self._search_entry.bind("<Return>", lambda e: self._on_search())
         if start.DEFAULT_KEYWORD:
@@ -300,13 +338,14 @@ class MainWindow:
 
     # ==================== 主布局（侧边导航 + 内容区） ====================
 
-    def _build_main_area(self) -> None:
+    def _build_main_area(self, render_home: bool = True) -> None:
         self._main_area: Frame = Frame(self._root, bg=COLORS["bg"])
         self._main_area.pack(fill="both", expand=True)
         self._build_nav()
         self._content: Frame = Frame(self._main_area, bg=COLORS["bg"])
         self._content.pack(side="left", fill="both", expand=True)
-        self._show_home_view()
+        if render_home:
+            self._show_home_view()
 
     def _build_nav(self) -> None:
         nav_frame: Frame = Frame(self._main_area, bg=COLORS["nav_bg"], width=140)
@@ -322,11 +361,60 @@ class MainWindow:
         btn2 = NavItem(nav_frame, text="我的配置", command=self._on_nav_config)
         btn2.pack(fill="x", padx=8, pady=2)
         self._nav_buttons["config"] = btn2
+        eye_text = "浅色模式" if self._eye_mode else "护眼模式"
+        eye_btn = NavItem(nav_frame, text=eye_text, command=self._on_toggle_eye_mode)
+        eye_btn.pack(fill="x", padx=8, pady=2)
         self._set_nav_active("home")
 
     def _set_nav_active(self, name: str) -> None:
         for key, btn in self._nav_buttons.items():
             btn.set_active(key == name)
+
+    def _on_toggle_eye_mode(self) -> None:
+        keyword = self._search_entry.get() if hasattr(self, "_search_entry") else ""
+        reader_urls = list(self._vs_image_urls) if self._current_view == "reader" else []
+        reader_title = self._vs_title_items[0][1] if self._vs_title_items else ""
+        reader_idx = self._reader_chapter_idx
+
+        self._eye_mode = not self._eye_mode
+        COLORS.clear()
+        COLORS.update(EYE_COLORS if self._eye_mode else LIGHT_COLORS)
+        self._root.configure(bg=COLORS["bg"])
+        self._cover_placeholder = self._make_cover_placeholder()
+
+        for widget in self._root.winfo_children():
+            widget.destroy()
+
+        self._build_topbar()
+        self._search_entry.delete(0, "end")
+        if keyword:
+            self._search_entry.insert(0, keyword)
+        self._build_main_area(render_home=False)
+        self._refresh_current_view_after_theme(reader_urls, reader_title, reader_idx)
+
+    def _refresh_current_view_after_theme(self, reader_urls: List[str], reader_title: str, reader_idx: int) -> None:
+        if self._current_view == "reader" and reader_urls:
+            self._set_nav_active("home")
+            self._init_reader(reader_urls, reader_title, reader_idx)
+            return
+        if self._current_page == "config":
+            self._current_page = ""
+            self._on_nav_config()
+            return
+        if self._current_view == "detail" and self._current_detail:
+            self._set_nav_active("home")
+            self._show_detail_view(self._current_detail)
+            return
+        if self._current_view == "list":
+            self._set_nav_active("home")
+            total = sum(len(v) for v in self._search_results.values())
+            self._show_multi_comic_list(self._search_results, total)
+            return
+
+        self._current_page = "home"
+        self._current_view = "search"
+        self._set_nav_active("home")
+        self._show_home_view()
 
     def _clear_content(self) -> None:
         for w in self._content.winfo_children():
@@ -392,12 +480,13 @@ class MainWindow:
 
         entry_frame = Frame(right, bg=COLORS["border"], padx=1, pady=1)
         entry_frame.pack(side="left", padx=(0, 8))
-        entry_inner = Frame(entry_frame, bg="#FFFFFF")
+        entry_inner = Frame(entry_frame, bg=COLORS["card_bg"])
         entry_inner.pack(fill="both", expand=True)
 
         self._config_cookie_entry = Entry(entry_inner, width=50, relief="flat",
                                           font=("Microsoft YaHei UI", 9),
-                                          bg="#FFFFFF", fg=COLORS["text"])
+                                          bg=COLORS["card_bg"], fg=COLORS["text"],
+                                          insertbackground=COLORS["text"])
         self._config_cookie_entry.pack(padx=8, pady=4)
         if cookie_val:
             self._config_cookie_entry.insert(0, cookie_val)
@@ -667,56 +756,97 @@ class MainWindow:
         keyword = self._search_entry.get().strip()
         if not keyword:
             return
-        sources = list(self._selected_sources)
+        sources = [s for s in self._manager.sources if s in self._selected_sources]
         if not sources:
             sources = [self._manager.sources[0]] if self._manager.sources else []
-        threading.Thread(target=self._search_multi_thread, args=(sources, keyword), daemon=True).start()
 
-    def _search_multi_thread(self, sources: List[str], keyword: str) -> None:
-        results_dict: Dict[str, List[ComicItem]] = {}
-        with ThreadPoolExecutor(max_workers=len(sources)) as executor:
-            futures = {executor.submit(self._manager.search, s, keyword): s for s in sources}
-            for future in as_completed(futures):
-                s = futures[future]
-                try:
-                    results_dict[s] = future.result()
-                except Exception as e:
-                    logger.error(f"{s} 搜索失败: {e}")
-                    results_dict[s] = []
-        self._root.after(0, lambda: self._on_search_multi_done(results_dict))
-
-    def _on_search_multi_done(self, results_dict: Dict[str, List[ComicItem]]) -> None:
-        self._search_results = results_dict
-        total = sum(len(v) for v in results_dict.values())
+        self._search_token += 1
+        token = self._search_token
+        self._search_results = {source: [] for source in sources}
+        self._search_statuses = {source: "loading" for source in sources}
         self._is_local_detail = False
         self._expanded_sources.clear()
         self._current_view = "list"
         self._current_page = "home"
         self._set_nav_active("home")
-        self._show_multi_comic_list(results_dict, total)
+        self._show_multi_comic_list(self._search_results, 0)
+        threading.Thread(target=self._search_multi_thread, args=(token, sources, keyword), daemon=True).start()
+
+    def _search_multi_thread(self, token: int, sources: List[str], keyword: str) -> None:
+        asyncio.run(self._search_multi_async(token, sources, keyword))
+
+    async def _search_multi_async(self, token: int, sources: List[str], keyword: str) -> None:
+        tasks = [
+            asyncio.create_task(asyncio.to_thread(self._search_one_source, source, keyword))
+            for source in sources
+        ]
+        for task in asyncio.as_completed(tasks):
+            source, results, error = await task
+            self._root.after(
+                0,
+                lambda s=source, r=results, e=error: self._on_search_source_done(token, s, r, e),
+            )
+
+    def _search_one_source(self, source: str, keyword: str) -> Tuple[str, List[ComicItem], str]:
+        try:
+            return source, self._manager.search(source, keyword), ""
+        except Exception as e:
+            logger.error(f"{source} 搜索失败: {e}")
+            return source, [], str(e)
+
+    def _on_search_source_done(self, token: int, source: str, results: List[ComicItem], error: str) -> None:
+        if token != self._search_token:
+            return
+        self._search_results[source] = results
+        self._search_statuses[source] = "error" if error else "done"
+
+        if self._current_view != "list" or self._current_page != "home":
+            return
+
+        pixel_offset = self._current_list_scroll_offset()
+        total = sum(len(v) for v in self._search_results.values())
+        self._show_multi_comic_list(self._search_results, total, scroll_to=pixel_offset)
 
     def _show_multi_comic_list(self, results_dict: Dict[str, List[ComicItem]], total: int,
                                scroll_to: Optional[float] = None) -> None:
         self._clear_content()
-        if total == 0:
+        source_order = [
+            source for source in self._manager.sources
+            if source in results_dict or source in self._search_statuses
+        ]
+        pending_count = sum(1 for source in source_order if self._search_statuses.get(source) == "loading")
+        if total == 0 and not pending_count and not source_order:
             Label(self._content, text="无搜索结果", bg=COLORS["bg"], fg=COLORS["text_secondary"],
                   font=("Microsoft YaHei UI", 14)).pack(expand=True)
             return
         canvas, inner, inner_id = self._make_scrollable_canvas(self._content)
         self._list_canvas = canvas
-        Label(inner, text=f"搜索结果 (共 {total} 条)", bg=COLORS["bg"], fg=COLORS["text"],
+        if source_order:
+            loaded_count = len(source_order) - pending_count
+            title_text = f"搜索结果 (已加载 {loaded_count}/{len(source_order)}，共 {total} 条)"
+        else:
+            title_text = f"搜索结果 (共 {total} 条)"
+        Label(inner, text=title_text, bg=COLORS["bg"], fg=COLORS["text"],
               font=("Microsoft YaHei UI", 13, "bold")).pack(pady=(16, 12))
 
         limit = COLLAPSE_ROWS * start.ITEMS_PER_ROW
-        for source in self._manager.sources:
-            results = results_dict.get(source)
-            if results is None:
-                continue
+        for source in source_order:
+            results = results_dict.get(source, [])
             count = len(results)
+            status = self._search_statuses.get(source, "done")
             name = start.SOURCES.get(source, {}).get("name", source.upper())
-            Label(inner, text=f"[{name}]  ({count}条)", bg=COLORS["bg"], fg=COLORS["accent"],
+            if status == "loading":
+                section_text = f"[{name}]  搜索中..."
+            elif status == "error":
+                section_text = f"[{name}]  请求失败，已跳过"
+            else:
+                section_text = f"[{name}]  ({count}条)"
+            Label(inner, text=section_text, bg=COLORS["bg"], fg=COLORS["accent"],
                   font=("Microsoft YaHei UI", 11, "bold"), anchor="w").pack(padx=16, pady=(10, 4))
             if count == 0:
+                if status == "done":
+                    Label(inner, text="暂无结果", bg=COLORS["bg"], fg=COLORS["text_secondary"],
+                          font=("Microsoft YaHei UI", 9)).pack(padx=16, pady=(0, 8), anchor="w")
                 continue
 
             show_count = count if source in self._expanded_sources else min(count, limit)
@@ -756,21 +886,25 @@ class MainWindow:
             self._root.after(80, _restore)
 
     def _on_toggle_expand(self, source: str) -> None:
-        pixel_offset: float = 0.0
-        if self._list_canvas:
-            try:
-                sr = self._list_canvas.cget("scrollregion") or "0 0 0 0"
-                total_h = float(sr.split()[-1])
-                if total_h > 0:
-                    pixel_offset = self._list_canvas.yview()[0] * total_h
-            except Exception:
-                pixel_offset = 0.0
+        pixel_offset: float = self._current_list_scroll_offset()
         if source in self._expanded_sources:
             self._expanded_sources.discard(source)
         else:
             self._expanded_sources.add(source)
         total = sum(len(v) for v in self._search_results.values())
         self._show_multi_comic_list(self._search_results, total, scroll_to=pixel_offset)
+
+    def _current_list_scroll_offset(self) -> float:
+        if not self._list_canvas:
+            return 0.0
+        try:
+            sr = self._list_canvas.cget("scrollregion") or "0 0 0 0"
+            total_h = float(sr.split()[-1])
+            if total_h > 0:
+                return self._list_canvas.yview()[0] * total_h
+        except Exception:
+            pass
+        return 0.0
 
     def _create_search_card(self, parent: Frame, item: ComicItem, row: int, col: int) -> None:
         SC_RADIUS = 6
@@ -1126,11 +1260,15 @@ class MainWindow:
         chapter_dir = os.path.join(start.DATA_DIR, source, comic_title, chapter_title)
         if not os.path.isdir(chapter_dir):
             return []
-        files = [os.path.join(chapter_dir, f) for f in sorted(os.listdir(chapter_dir))
-                 if f.lower().endswith((".jpg", ".png", ".webp"))]
+        names = [f for f in os.listdir(chapter_dir) if f.lower().endswith((".jpg", ".png", ".webp"))]
+        files = [os.path.join(chapter_dir, f) for f in sorted(names, key=self._natural_filename_key)]
         if files:
             logger.info(f"[{comic_title}] [{chapter_title}] 从本地提取到{len(files)}张漫画图片")
         return files
+
+    @staticmethod
+    def _natural_filename_key(filename: str) -> list:
+        return [int(part) if part.isdigit() else part.lower() for part in re.split(r"(\d+)", filename)]
 
     def _init_reader(self, urls: List[str], title: str, chapter_idx: int) -> None:
         if not urls:
@@ -1178,6 +1316,7 @@ class MainWindow:
         # Canvas
         self._reader_canvas = Canvas(self._content, highlightthickness=0, bg=COLORS["bg"])
         reader_scroll = Scrollbar(self._content, command=self._reader_canvas.yview)
+        self._style_scrollbar(reader_scroll)
         self._reader_canvas.configure(yscrollcommand=reader_scroll.set)
         self._reader_canvas.pack(side="left", fill="both", expand=True)
         reader_scroll.pack(side="right", fill="y")
@@ -1631,6 +1770,8 @@ class MainWindow:
                     resp = session.get(url, headers=headers, timeout=start.REQUEST_TIMEOUT)
                 elif "komiic.com" in url:
                     resp = std_requests.get(url, headers=headers, timeout=start.REQUEST_TIMEOUT)
+                elif "mangabz.com" in url:
+                    resp = std_requests.get(url, headers=headers, timeout=start.REQUEST_TIMEOUT)
                 else:
                     resp = cf_requests.get(url, headers=headers, timeout=start.REQUEST_TIMEOUT, impersonate="chrome120")
                 resp.raise_for_status()
@@ -1675,6 +1816,7 @@ class MainWindow:
     def _make_scrollable_canvas(self, parent: Frame) -> Tuple[Canvas, Frame, int]:
         canvas = Canvas(parent, bg=COLORS["bg"], highlightthickness=0)
         scrollbar = Scrollbar(parent, orient="vertical", command=canvas.yview)
+        self._style_scrollbar(scrollbar)
         canvas.configure(yscrollcommand=scrollbar.set)
         canvas.pack(side="left", fill="both", expand=True)
         scrollbar.pack(side="right", fill="y")
@@ -1698,6 +1840,19 @@ class MainWindow:
                 pass
         canvas.bind_all("<MouseWheel>", _on_wheel)
         return canvas, inner, inner_id
+
+    def _style_scrollbar(self, scrollbar: Scrollbar) -> None:
+        try:
+            scrollbar.configure(
+                bg=COLORS["chapter_btn"],
+                activebackground=COLORS["chapter_btn_hover"],
+                troughcolor=COLORS["bg"],
+                highlightbackground=COLORS["border"],
+                relief="flat",
+                bd=0,
+            )
+        except Exception:
+            pass
 
     def run(self) -> None:
         self._root.mainloop()

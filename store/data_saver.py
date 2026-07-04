@@ -57,8 +57,9 @@ class DataSaver:
         clean_chapter: str = self._sanitize(chapter_title)
         chapter_dir: str = os.path.join(self._data_dir, clean_source, clean_title, clean_chapter)
         os.makedirs(chapter_dir, exist_ok=True)
+        page_width: int = max(2, len(str(len(images))))
         for idx, img_bytes in enumerate(images, 1):
-            filepath: str = os.path.join(chapter_dir, f"{idx:02d}.jpg")
+            filepath: str = os.path.join(chapter_dir, f"{idx:0{page_width}d}.jpg")
             with open(filepath, "wb") as f:
                 f.write(img_bytes)
         logger.info(f"保存章节图片: {chapter_dir} ({len(images)}张)")

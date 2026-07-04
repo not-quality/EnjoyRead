@@ -3,7 +3,7 @@
 import logging
 from typing import Dict, List
 
-from curl_cffi import requests
+import requests
 
 from models.comic_detail import ComicDetail
 from models.comic_item import ComicItem
@@ -80,7 +80,6 @@ class MangabzSpider(BaseSpider):
                 resp = requests.get(
                     url,
                     params=params,
-                    impersonate="chrome136",
                     timeout=self._timeout,
                     headers={
                         "User-Agent": self._ua,
@@ -92,7 +91,7 @@ class MangabzSpider(BaseSpider):
                 resp.raise_for_status()
                 resp.encoding = "utf-8"
                 return resp.text
-            except requests.RequestsError as e:
+            except requests.RequestException as e:
                 logger.warning(f"请求失败(第{attempt+1}次): {url} - {e}")
                 if attempt == self._retry - 1:
                     raise e

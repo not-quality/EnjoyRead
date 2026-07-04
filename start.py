@@ -8,7 +8,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 logging.basicConfig(
     level=logging.INFO,                                             # 日志级别: DEBUG / INFO / WARNING / ERROR
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",    # 日志格式: 时间 [级别] 模块名: 消息
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",     # 日志格式: 时间 [级别] 模块名: 消息
     datefmt="%H:%M:%S",                                             # 时间格式: 时:分:秒
 )
 
@@ -63,7 +63,7 @@ USER_AGENT: str = (                     # 全局 User-Agent 请求头
 )
 
 # --- GUI 配置 ---
-WINDOW_TITLE: str = "EnjoyRead - 漫画阅读器"      # 窗口标题
+WINDOW_TITLE: str = "EnjoyRead - 漫画阅读器"       # 窗口标题
 WINDOW_WIDTH: int = 1200                         # 窗口默认宽度 (像素)
 WINDOW_HEIGHT: int = 800                         # 窗口默认高度 (像素)
 ITEMS_PER_ROW: int = 5                           # 搜索结果/首页每行卡片数
