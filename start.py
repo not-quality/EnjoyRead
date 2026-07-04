@@ -29,6 +29,10 @@ SOURCES: dict = {
         "name": "178漫画",
         "enabled": True,
     },
+    "mangabz": {
+        "name": "MANGABZ",
+        "enabled": True,
+    },
 }
 
 # --- 运行模式 ---

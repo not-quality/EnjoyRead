@@ -20,6 +20,7 @@ import start
 from src.spider.spider_manager import SpiderManager
 from core.mycomic.mycomic_spider import MycomicSpider
 from core.komiic.komiic_spider import KomiicSpider, QuotaExceededError
+from core.mangabz.mangabz_spider import MangabzSpider
 from core.patternrecognition.patternrecognition_spider import PatternRecognitionSpider
 from models.comic_item import ComicItem
 from models.comic_detail import ComicDetail, ChapterItem
@@ -241,6 +242,9 @@ class MainWindow:
         if start.SOURCES.get("patternrecognition", {}).get("enabled", False):
             self._manager.register(PatternRecognitionSpider(
                 timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT))
+        if start.SOURCES.get("mangabz", {}).get("enabled", False):
+            self._manager.register(MangabzSpider(
+                timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT))
 
     # ==================== 顶部栏 ====================
 
@@ -448,24 +452,38 @@ class MainWindow:
 
     def _show_home_view(self) -> None:
         self._clear_content()
-        source_dirs: list = []
+        source_dirs: set[str] = set()
         if os.path.isdir(start.DATA_DIR):
             for entry in os.listdir(start.DATA_DIR):
                 if os.path.isdir(os.path.join(start.DATA_DIR, entry)):
-                    source_dirs.append(entry)
-        if not source_dirs:
+                    source_dirs.add(entry)
+
+        ordered_sources: list[str] = [
+            source for source in start.SOURCES.keys() if source in source_dirs
+        ]
+        ordered_sources.extend(sorted(source_dirs - set(start.SOURCES.keys())))
+
+        source_entries: list[tuple[str, str, list[str]]] = []
+        for source in ordered_sources:
+            source_path = os.path.join(start.DATA_DIR, source)
+            titles = sorted([
+                t for t in os.listdir(source_path)
+                if os.path.isdir(os.path.join(source_path, t))
+            ])
+            if not titles:
+                continue
+            display_name = start.SOURCES.get(source, {}).get("name", source.upper())
+            source_entries.append((source, display_name, titles))
+
+        if not source_entries:
             Label(self._content, text="暂无本地漫画，请搜索并下载", bg=COLORS["bg"],
                   fg=COLORS["text_secondary"], font=("Microsoft YaHei UI", 14)).pack(expand=True)
             return
 
         canvas, inner, inner_id = self._make_scrollable_canvas(self._content)
         HCARD_W, HCARD_H = 160, 200
-        for source in source_dirs:
-            source_path = os.path.join(start.DATA_DIR, source)
-            titles = sorted([t for t in os.listdir(source_path) if os.path.isdir(os.path.join(source_path, t))])
-            if not titles:
-                continue
-            Label(inner, text=f"[{source.upper()}]", bg=COLORS["bg"], fg=COLORS["accent"],
+        for source, display_name, titles in source_entries:
+            Label(inner, text=f"[{display_name}]", bg=COLORS["bg"], fg=COLORS["accent"],
                   font=("Microsoft YaHei UI", 11, "bold"), anchor="w").pack(padx=16, pady=(10, 4))
             box_width = start.ITEMS_PER_ROW * (HCARD_W + 12)
             num_rows = (len(titles) + start.ITEMS_PER_ROW - 1) // start.ITEMS_PER_ROW
@@ -1580,6 +1598,8 @@ class MainWindow:
             referer = "https://www.patternrecognition.cn/"
         elif "content.mkzcdn.com" in url:
             referer = ""
+        elif "mangabz.com" in url:
+            referer = "https://www.mangabz.com/"
         else:
             referer = "https://mycomic.com"
         headers = {"User-Agent": start.USER_AGENT}

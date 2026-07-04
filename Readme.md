@@ -11,6 +11,7 @@ EnjoyRead 是一个多源漫画爬虫阅读器，支持从多个漫画网站获�
 | **MYCOMIC** | SSR 服务端渲染 | HTML 解析 (BeautifulSoup)，Cloudflare 绕过 (curl_cffi) | <https://mycomic.com> |
 | **KOMIIC** | SPA 前后端分离 | GraphQL API + Ticket 图片鉴权 + Cookie 登录 | <https://komiic.com> |
 | **178漫画** | SSR 服务端渲染 | HTML 解析 (BeautifulSoup)，章节图来自 `content.mkzcdn.com` | <https://www.patternrecognition.cn/> |
+| **MANGABZ** | SSR 服务端渲染 + 动态图片接口 | HTML 解析，`chapterimage.ashx` packed JS 图片接口 | <https://www.mangabz.com/> |
 
 ---
 
@@ -46,6 +47,10 @@ EnjoyRead/
 │   │   ├── __init__.py
 │   │   ├── komiic_spider.py    # komiic GraphQL 爬虫 (支持 Cookie)
 │   │   └── komiic_parser.py    # komiic JSON 解析器
+│   ├── mangabz/
+│   │   ├── __init__.py
+│   │   ├── mangabz_spider.py   # mangabz HTML 爬虫
+│   │   └── mangabz_parser.py   # mangabz HTML/API 解析器
 │   ├── patternrecognition/
 │   │   ├── __init__.py
 │   │   ├── patternrecognition_spider.py   # 178漫画 HTML 爬虫
@@ -179,8 +184,10 @@ Komiic 的 `access-token` (JWT) 有效期 **24 小时**，过期后需在「我�
 | `mycomic` | MYCOMIC | `/comics?q={keyword}` | `/comics/{comic_id}` | 章节页 HTML 中的 `biccam.com` 图片 |
 | `komiic` | KOMIIC | GraphQL `searchComicAndAuthorQuery` | GraphQL `comicById` + `chaptersByComicId` | GraphQL `imagesByChapterId` + `getImageTickets` |
 | `patternrecognition` | 178漫画 | `/search/{keyword}/` | `/book/{comic_id}/` | `/chapter/{book_id}/{chapter_id}.html` 中 `.comicpage img[data-original]` |
+| `mangabz` | MANGABZ | `/search?title={keyword}` | `/{comic_id}bz/` | `/m{chapter_id}/chapterimage.ashx` 返回的 packed JS 图片 URL |
 
 `patternrecognition` 对应站点为 `https://www.patternrecognition.cn/`。该站搜索页和详情页均为服务端渲染 HTML；章节图片 URL 来自 `content.mkzcdn.com`，请求时不要附带 `Referer`，否则会返回 403。
+`mangabz` 对应站点为 `https://www.mangabz.com/`。搜索参数为 `title`；阅读页先解析 `MANGABZ_IMAGE_COUNT` / `MANGABZ_CID`，再逐页请求 `chapterimage.ashx` 并解包 packed JS 中的 `d` 图片数组。图片域 `image.mangabz.com` 需要带章节页 Referer。
 
 ### 数据流
 
@@ -224,6 +231,7 @@ SOURCES = {
     "mycomic": {...},
     "komiic": {...},
     "patternrecognition": {...},
+    "mangabz": {...},
 }
 
 # --- 运行模式 ---
@@ -275,7 +283,7 @@ DOWNLOAD_CONCURRENCY = 4    # 下载并发数
 - **请求重试退避** — 图片下载遇到 429 (限流) / 401 (未授权) 自动等待后重试
 - **空目录防护** — 下载失败不会产生空目录，`chapter_exists` 检查目录内是否有图片文件
 - **日志区分来源** — `从网络提取到 N 张漫画图片` vs `从本地提取到 N 张漫画图片`
-- **按源定制图片请求头** — Komiic 图片带 `x-image-ticket`，178漫画封面带站内 Referer，`content.mkzcdn.com` 章节图不发送 Referer 以避免 403
+- **按源定制图片请求头** — Komiic 图片带 `x-image-ticket`，178漫画封面带站内 Referer，`content.mkzcdn.com` 章节图不发送 Referer 以避免 403，MANGABZ 图片带章节页 Referer
 
 ---
 
