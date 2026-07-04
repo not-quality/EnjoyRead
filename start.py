@@ -33,6 +33,10 @@ SOURCES: dict = {
         "name": "MANGABZ",
         "enabled": True,
     },
+    "gmh": {
+        "name": "G社漫画",
+        "enabled": True,
+    },
 }
 
 # --- 运行模式 ---
@@ -55,7 +59,7 @@ USER_AGENT: str = (                     # 全局 User-Agent 请求头
 )
 
 # --- GUI 配置 ---
-WINDOW_TITLE: str = "EnjoyRead - 漫画阅读器"     # 窗口标题
+WINDOW_TITLE: str = "EnjoyRead - 漫画阅读器"      # 窗口标题
 WINDOW_WIDTH: int = 1200                         # 窗口默认宽度 (像素)
 WINDOW_HEIGHT: int = 800                         # 窗口默认高度 (像素)
 ITEMS_PER_ROW: int = 5                           # 搜索结果/首页每行卡片数

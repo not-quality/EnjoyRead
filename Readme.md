@@ -12,6 +12,7 @@ EnjoyRead 是一个多源漫画爬虫阅读器，支持从多个漫画网站获�
 | **KOMIIC** | SPA 前后端分离 | GraphQL API + Ticket 图片鉴权 + Cookie 登录 | <https://komiic.com> |
 | **178漫画** | SSR 服务端渲染 | HTML 解析 (BeautifulSoup)，章节图来自 `content.mkzcdn.com` | <https://www.patternrecognition.cn/> |
 | **MANGABZ** | SSR 服务端渲染 + 动态图片接口 | HTML 解析，`chapterimage.ashx` packed JS 图片接口 | <https://www.mangabz.com/> |
+| **G社漫画** | Astro 静态页 + 动态章节 API | 搜索页 HTML 解析，章节/图片来自 `v2.apikk.top` API，图片密文解码 | <https://m.g-mh.org/> |
 
 ---
 
@@ -51,6 +52,10 @@ EnjoyRead/
 │   │   ├── __init__.py
 │   │   ├── mangabz_spider.py   # mangabz HTML 爬虫
 │   │   └── mangabz_parser.py   # mangabz HTML/API 解析器
+│   ├── gmh/
+│   │   ├── __init__.py
+│   │   ├── gmh_spider.py       # G社漫画 HTML/API 爬虫
+│   │   └── gmh_parser.py       # G社漫画 HTML/API 解析器
 │   ├── patternrecognition/
 │   │   ├── __init__.py
 │   │   ├── patternrecognition_spider.py   # 178漫画 HTML 爬虫
@@ -59,6 +64,12 @@ EnjoyRead/
 │       ├── __init__.py
 │       ├── mycomic_spider.py   # mycomic SSR 爬虫
 │       └── mycomic_parser.py   # mycomic HTML 解析器
+│
+├── libs/                       # 逆向/解密辅助模块，按网站分目录
+│   ├── __init__.py
+│   └── gmh/
+│       ├── __init__.py
+│       └── chapter_decoder.py  # G社漫画 chapter-decoder.js 图片密文解码
 │
 ├── models/                     # 数据模型
 │   ├── __init__.py
@@ -185,9 +196,11 @@ Komiic 的 `access-token` (JWT) 有效期 **24 小时**，过期后需在「我�
 | `komiic` | KOMIIC | GraphQL `searchComicAndAuthorQuery` | GraphQL `comicById` + `chaptersByComicId` | GraphQL `imagesByChapterId` + `getImageTickets` |
 | `patternrecognition` | 178漫画 | `/search/{keyword}/` | `/book/{comic_id}/` | `/chapter/{book_id}/{chapter_id}.html` 中 `.comicpage img[data-original]` |
 | `mangabz` | MANGABZ | `/search?title={keyword}` | `/{comic_id}bz/` | `/m{chapter_id}/chapterimage.ashx` 返回的 packed JS 图片 URL |
+| `gmh` | G社漫画 | `/s/{keyword}` | `/manga/{slug}` + `api/v2/manga/get?mid={mid}&mode=all` | `api/v2/chapter/getinfo?m={mid}&c={chapter_id}` 返回图片密文，解码后拼接 `g-mh.online` 图片域 |
 
 `patternrecognition` 对应站点为 `https://www.patternrecognition.cn/`。该站搜索页和详情页均为服务端渲染 HTML；章节图片 URL 来自 `content.mkzcdn.com`，请求时不要附带 `Referer`，否则会返回 403。
 `mangabz` 对应站点为 `https://www.mangabz.com/`。搜索参数为 `title`；阅读页先解析 `MANGABZ_IMAGE_COUNT` / `MANGABZ_CID`，再逐页请求 `chapterimage.ashx` 并解包 packed JS 中的 `d` 图片数组。图片域 `image.mangabz.com` 需要带章节页 Referer。
+`gmh` 对应站点为 `https://m.g-mh.org/`。搜索入口为 `/s/{keyword}`；详情页通过 `chapterDrawerConfig` 提取 `mid`，章节列表来自 `https://v2.apikk.top/api/v2/manga/get?mid={mid}&mode=all`。章节图片 API 返回的 `images` 可能是密文字符串，`libs/gmh/chapter_decoder.py` 会复现前端 `/assets/runtime/chapter-decoder.js` 的解码逻辑，解析器再按 `line` 拼接 `https://t40-1-4.g-mh.online` 或 `https://f40-1-4.g-mh.online`。
 
 ### 数据流
 
@@ -232,6 +245,7 @@ SOURCES = {
     "komiic": {...},
     "patternrecognition": {...},
     "mangabz": {...},
+    "gmh": {...},
 }
 
 # --- 运行模式 ---
@@ -283,7 +297,7 @@ DOWNLOAD_CONCURRENCY = 4    # 下载并发数
 - **请求重试退避** — 图片下载遇到 429 (限流) / 401 (未授权) 自动等待后重试
 - **空目录防护** — 下载失败不会产生空目录，`chapter_exists` 检查目录内是否有图片文件
 - **日志区分来源** — `从网络提取到 N 张漫画图片` vs `从本地提取到 N 张漫画图片`
-- **按源定制图片请求头** — Komiic 图片带 `x-image-ticket`，178漫画封面带站内 Referer，`content.mkzcdn.com` 章节图不发送 Referer 以避免 403，MANGABZ 图片带章节页 Referer
+- **按源定制图片请求头** — Komiic 图片带 `x-image-ticket`，178漫画封面带站内 Referer，`content.mkzcdn.com` 章节图不发送 Referer 以避免 403，MANGABZ 图片带章节页 Referer，G社漫画图片带 `m.g-mh.org` Referer
 
 ---
 
