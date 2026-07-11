@@ -41,6 +41,11 @@ SOURCES: dict = {
         "name": "包子漫画",
         "enabled": True,
     },
+    "webtoons": {
+        "name": "WEBTOON",
+        "enabled": True,
+        "s2t_search": True,         # 搜索时自动将简体关键词转为繁体
+    },
 }
 
 # --- 运行模式 ---

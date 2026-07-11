@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass, field
 
+from utils.text_cleaner import normalize_whitespace
+
 
 @dataclass
 class ChapterItem:
@@ -27,3 +29,8 @@ class ComicDetail:
     status: str = ""
     chapters: list[ChapterItem] = field(default_factory=list)
     source: str = ""
+
+    def __post_init__(self) -> None:
+        """清洗详情页标签字段，避免换行符导致 UI 换行"""
+        self.author = normalize_whitespace(self.author)
+        self.status = normalize_whitespace(self.status)
