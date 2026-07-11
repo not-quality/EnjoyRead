@@ -24,6 +24,7 @@ from core.komiic.komiic_spider import KomiicSpider, QuotaExceededError
 from core.mangabz.mangabz_spider import MangabzSpider
 from core.gmh.gmh_spider import GmhSpider
 from core.baozimh.baozimh_spider import BaozimhSpider
+from core.dongmanhi.dongmanhi_spider import DongmanhiSpider
 from core.webtoons.webtoons_spider import WebtoonsSpider
 from core.patternrecognition.patternrecognition_spider import PatternRecognitionSpider
 from models.comic_item import ComicItem
@@ -289,6 +290,9 @@ class MainWindow:
                 timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT))
         if start.SOURCES.get("baozimh", {}).get("enabled", False):
             self._manager.register(BaozimhSpider(
+                timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT))
+        if start.SOURCES.get("dongmanhi", {}).get("enabled", False):
+            self._manager.register(DongmanhiSpider(
                 timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT))
         if start.SOURCES.get("webtoons", {}).get("enabled", False):
             self._manager.register(WebtoonsSpider(

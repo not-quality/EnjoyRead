@@ -46,6 +46,10 @@ SOURCES: dict = {
         "enabled": True,
         "s2t_search": True,         # 搜索时自动将简体关键词转为繁体
     },
+    "dongmanhi": {
+        "name": "动漫嗨",
+        "enabled": True,
+    },
 }
 
 # --- 运行模式 ---
