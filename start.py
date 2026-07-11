@@ -83,6 +83,7 @@ DEFAULT_KEYWORD: str = ""               # 启动时预填的搜索关键词, 空
 DATA_DIR: str = os.path.join(PROJECT_DIR, "data")               # 下载数据存放目录 (漫画图片 + info.json)
 RESOURCE_DIR: str = os.path.join(PROJECT_DIR, "resource")       # 资源目录
 COOKIE_DIR: str = os.path.join(RESOURCE_DIR, "cookie")          # Cookie 持久化存储目录
+CACHE_DIR: str = os.path.join(RESOURCE_DIR, "cache")            # 用户偏好缓存目录
 
 # --- 请求配置 ---
 REQUEST_TIMEOUT: int = 15               # HTTP 请求超时时间 (秒)

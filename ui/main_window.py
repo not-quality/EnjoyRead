@@ -34,6 +34,7 @@ from models.comic_item import ComicItem
 from models.comic_detail import ComicDetail, ChapterItem
 from store.data_saver import DataSaver
 from store.cookie_manager import CookieManager
+from store.user_cache import UserCacheManager
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -176,11 +177,9 @@ class RoundedButton(Canvas):
             self._command()
 
     def set_active(self, active: bool) -> None:
+        """设置按钮选中态并重绘（选中态使用当前 _bg，禁用 hover 覆盖）"""
         self._active = active
-        if active:
-            self._draw_button(self._bg_active)
-        else:
-            self._draw_button(self._bg)
+        self._draw_button(self._bg)
 
 
 # ========== 主题切换图标按钮 ==========
@@ -424,8 +423,12 @@ class MainWindow:
         self._root.title(start.WINDOW_TITLE)
         self._root.geometry(f"{start.WINDOW_WIDTH}x{start.WINDOW_HEIGHT}")
         self._root.minsize(start.WINDOW_MIN_WIDTH, start.WINDOW_MIN_HEIGHT)
+        self._user_cache: UserCacheManager = UserCacheManager(cache_dir=start.CACHE_DIR)
+        self._eye_mode: bool = self._user_cache.get_eye_mode()
+        if self._eye_mode:
+            COLORS.clear()
+            COLORS.update(EYE_COLORS)
         self._root.configure(bg=COLORS["bg"])
-        self._eye_mode: bool = False
         self._current_card_layout: Tuple[int, int, int] = (start.ITEMS_PER_ROW, CARD_WIDTH, CARD_HEIGHT)
         self._current_items_per_row: int = start.ITEMS_PER_ROW
         self._layout_after_id: Optional[str] = None
@@ -447,8 +450,9 @@ class MainWindow:
         self._current_view: str = "search"
         self._current_page: str = "home"
         self._current_source: str = start.DEFAULT_SOURCE or "mycomic"
-        self._selected_sources: Set[str] = set(
-            s for s, c in start.SOURCES.items() if c.get("enabled", False))
+        default_enabled: Set[str] = set(s for s, c in start.SOURCES.items() if c.get("enabled", False))
+        self._selected_sources: Set[str] = self._user_cache.load_enabled_sources(
+            set(start.SOURCES.keys()), default_enabled)
         self._source_toggle_buttons: Dict[str, RoundedButton] = {}
         self._current_detail: Optional[ComicDetail] = None
         self._search_results: Dict[str, List[ComicItem]] = {}
@@ -589,6 +593,10 @@ class MainWindow:
         self._search_entry.bind("<Return>", lambda e: self._on_search())
         if start.DEFAULT_KEYWORD:
             self._search_entry.insert(0, start.DEFAULT_KEYWORD)
+
+    def _persist_user_cache(self) -> None:
+        """持久化护眼模式与数据源启用状态"""
+        self._user_cache.save_all(self._eye_mode, self._selected_sources)
 
     def _theme_btn_text(self) -> str:
         """护眼模式按钮文字（宽屏导航栏显示）"""
@@ -856,6 +864,7 @@ class MainWindow:
         self._eye_mode = not self._eye_mode
         COLORS.clear()
         COLORS.update(EYE_COLORS if self._eye_mode else LIGHT_COLORS)
+        self._user_cache.set_eye_mode(self._eye_mode)
         self._root.configure(bg=COLORS["bg"])
         self._cover_placeholder = self._make_cover_placeholder()
 
@@ -969,14 +978,11 @@ class MainWindow:
         url_row.pack(fill="x", pady=(0, 6))
         Label(url_row, text="网站链接", font=("Microsoft YaHei UI", 9),
               bg=COLORS["card_bg"], fg=COLORS["text_secondary"], width=10, anchor="w").pack(side="left")
-        Label(url_row, text=site_url or "—", font=("Microsoft YaHei UI", 9),
-              bg=COLORS["card_bg"], fg=COLORS["accent"], anchor="w").pack(side="left", fill="x", expand=True)
+        url_label: Label = Label(url_row, text=site_url or "—", font=("Microsoft YaHei UI", 9),
+                                 bg=COLORS["card_bg"], fg=COLORS["accent"], anchor="w", cursor="hand2" if site_url else "")
+        url_label.pack(side="left", fill="x", expand=True)
         if site_url:
-            RoundedButton(url_row, text="打开", width=52, height=24, radius=5,
-                          bg=COLORS["accent_light"], fg=COLORS["accent"],
-                          hover_bg=COLORS["chapter_btn_hover"],
-                          font=("Microsoft YaHei UI", 8),
-                          command=lambda u=site_url: webbrowser.open(u)).pack(side="right", padx=(8, 0))
+            url_label.bind("<Button-1>", lambda _e, u=site_url: webbrowser.open(u))
         description: str = config.get("description", "")
         if description:
             self._build_source_info_row(info_frame, "简介", description)
@@ -1329,6 +1335,7 @@ class MainWindow:
             selected = source in self._selected_sources
             btn._text = "已启用" if selected else "未启用"
             btn._bg = COLORS["success"] if selected else COLORS["tag_bg"]
+            btn._bg_active = btn._bg
             btn._fg = "#FFFFFF" if selected else COLORS["text"]
             btn._hover_bg = COLORS["success_light_hover"] if selected else COLORS["chapter_btn_hover"]
             btn.set_active(selected)
@@ -1337,6 +1344,7 @@ class MainWindow:
                 self._sources_status_label.configure(text=self._format_sources_status_text())
             except Exception:
                 pass
+        self._user_cache.set_enabled_sources(self._selected_sources)
 
     def _on_search(self) -> None:
         keyword = self._search_entry.get().strip()
@@ -2441,4 +2449,16 @@ class MainWindow:
         return canvas, inner, inner_id
 
     def run(self) -> None:
+        """启动主事件循环并在关闭时保存用户偏好"""
+        self._root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._root.mainloop()
+
+    def _on_close(self) -> None:
+        """窗口关闭前持久化用户缓存并销毁窗口"""
+        self._persist_user_cache()
+        try:
+            self._image_executor.shutdown(wait=False, cancel_futures=True)
+            self._cover_executor.shutdown(wait=False, cancel_futures=True)
+        except Exception:
+            pass
+        self._root.destroy()
