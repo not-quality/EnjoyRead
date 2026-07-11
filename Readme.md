@@ -14,6 +14,9 @@ EnjoyRead 是一个多源漫画爬虫阅读器，支持从多个漫画网站获�
 | **MANGABZ** | SSR 服务端渲染 + 动态图片接口 | HTML 解析，`chapterimage.ashx` packed JS 图片接口 | <https://www.mangabz.com/> |
 | **G社漫画** | Astro 静态页 + 动态章节 API | 搜索页 HTML 解析，章节/图片来自 `v2.apikk.top` API，图片密文解码 | <https://m.g-mh.org/> |
 | **包子漫画** | Astro 静态页 + 动态章节 API | 搜索页 HTML 解析，章节/图片来自 `v2.apikk.top` API，图片密文解码 | <https://baozimh.org/> |
+| **动漫嗨** | SSR 服务端渲染 | HTML 解析 (BeautifulSoup)，章节图来自 `img.dongmanhi.com` | <https://www.dongmanhi.com> |
+| **拷贝漫画** | SSR + REST API | 搜索 API + 详情 HTML，章节/图片 AES-CBC 密文解密 | <https://www.2026copy.com> |
+| **WEBTOON** | SSR + 即时搜索 API | 繁体中文站 `zh-hant`，搜索 API + 分页章节列表 + 阅读页 HTML | <https://www.webtoons.com> |
 
 ---
 
@@ -35,8 +38,9 @@ EnjoyRead/
 │           └── {chapter}/      # 章节目录 (含 JPG/PNG/WebP 图片)
 │
 ├── resource/                   # 资源目录 (.gitignore)
-│   └── cookie/                 # Cookie 持久化存储
-│       └── cookies.json        # 各网站 Cookie 数据
+│   ├── cookie/                 # Cookie 持久化存储
+│   │   └── cookies.json        # 各网站 Cookie 数据
+│   └── debug/                  # 调试抓包/HTML 样本 (开发用)
 │
 ├── store/                      # 存储层
 │   ├── __init__.py
@@ -65,19 +69,39 @@ EnjoyRead/
 │   │   ├── __init__.py
 │   │   ├── patternrecognition_spider.py   # 178漫画 HTML 爬虫
 │   │   └── patternrecognition_parser.py   # 178漫画 HTML 解析器
-│   └── mycomic/
+│   ├── mycomic/
+│   │   ├── __init__.py
+│   │   ├── mycomic_spider.py   # mycomic SSR 爬虫
+│   │   └── mycomic_parser.py   # mycomic HTML 解析器
+│   ├── dongmanhi/
+│   │   ├── __init__.py
+│   │   ├── dongmanhi_spider.py # 动漫嗨 HTML 爬虫
+│   │   └── dongmanhi_parser.py # 动漫嗨 HTML 解析器
+│   ├── copymanga/
+│   │   ├── __init__.py
+│   │   ├── copymanga_spider.py # 拷贝漫画 API/HTML 爬虫
+│   │   └── copymanga_parser.py # 拷贝漫画 JSON/HTML 解析器
+│   └── webtoons/
 │       ├── __init__.py
-│       ├── mycomic_spider.py   # mycomic SSR 爬虫
-│       └── mycomic_parser.py   # mycomic HTML 解析器
+│       ├── webtoons_spider.py  # WEBTOON 搜索/章节爬虫
+│       └── webtoons_parser.py  # WEBTOON HTML/JSON 解析器
 │
 ├── libs/                       # 逆向/解密辅助模块，按网站分目录
 │   ├── __init__.py
 │   ├── gmh/
 │   │   ├── __init__.py
 │   │   └── chapter_decoder.py  # G社漫画 chapter-decoder.js 图片密文解码
-│   └── baozimh/
+│   ├── baozimh/
+│   │   ├── __init__.py
+│   │   └── chapter_decoder.py  # 包子漫画 chapter-decoder.js 图片密文解码
+│   └── copymanga/
 │       ├── __init__.py
-│       └── chapter_decoder.py  # 包子漫画 chapter-decoder.js 图片密文解码
+│       └── aes_decoder.py      # 拷贝漫画 AES-CBC 密文解密 (ccz/cct)
+│
+├── utils/                      # 通用工具
+│   ├── __init__.py
+│   ├── text_cleaner.py         # 文本空白字符清洗
+│   └── chinese_converter.py    # 简体→繁体转换 (WEBTOON 搜索)
 │
 ├── models/                     # 数据模型
 │   ├── __init__.py
@@ -167,7 +191,16 @@ class ChapterItem:
     url: str
 ```
 
-说明：章节列表统一按“从新到旧”排序，阅读器的上一章/下一章逻辑依赖该顺序。`patternrecognition` 的阅读页 URL 需要同时包含漫画 ID 和章节 ID，因此该源的 `chapter_id` 使用 `{book_id}/{chapter_id}` 格式，例如 `7/366917`。
+说明：章节列表统一按“从新到旧”排序，阅读器的上一章/下一章逻辑依赖该顺序。部分源的 `chapter_id` 采用复合格式：
+
+| 源 | chapter_id 格式 | 示例 |
+|----|----------------|------|
+| `patternrecognition` | `{book_id}/{chapter_id}` | `7/366917` |
+| `dongmanhi` | `{comic_id}/{chapter_number}` | `12345/678` |
+| `copymanga` | `{path_word}/{chapter_uuid}` | `one-piece/abc123` |
+| `webtoons` | 章节阅读页完整 URL | `https://www.webtoons.com/zh-hant/...` |
+
+`ComicDetail` 在初始化时会通过 `utils/text_cleaner.py` 清洗 `author`、`status` 字段中的换行符，避免 UI 异常换行。
 
 ### Cookie 管理
 
@@ -206,11 +239,19 @@ Komiic 的 `access-token` (JWT) 有效期 **24 小时**，过期后需在「我�
 | `mangabz` | MANGABZ | `/search?title={keyword}` | `/{comic_id}bz/` | `/m{chapter_id}/chapterimage.ashx` 返回的 packed JS 图片 URL |
 | `gmh` | G社漫画 | `/s/{keyword}` | `/manga/{slug}` + `api/v2/manga/get?mid={mid}&mode=all` | `api/v2/chapter/getinfo?m={mid}&c={chapter_id}` 返回图片密文，解码后拼接 `g-mh.online` 图片域 |
 | `baozimh` | 包子漫画 | `/s/{keyword}` | `/manga/{slug}` + `api/manga/get?mid={mid}` | `api/v2/chapter/getinfo?m={mid}&c={chapter_id}` 返回图片密文，解码后拼接 `g-mh.online` 图片域 |
+| `dongmanhi` | 动漫嗨 | `/search?title={keyword}` | `/manhua/{comic_id}/` | `/manhua/{comic_id}/{chapter_number}.html` 中 `.readForm img.lazyload` |
+| `copymanga` | 拷贝漫画 | `/api/kb/web/searchci/comics` | `/comic/{path_word}` + `/comicdetail/{path_word}/chapters` | `/comic/{path_word}/chapter/{uuid}` 页面 `contentKey` AES 解密 |
+| `webtoons` | WEBTOON | `/zh-hant/search/immediate` | `/episodeList?titleNo={titleNo}` 重定向 | 阅读页 `#_imageList img._images` 的 `data-url` |
 
-`patternrecognition` 对应站点为 `https://www.patternrecognition.cn/`。该站搜索页和详情页均为服务端渲染 HTML；章节图片 URL 来自 `content.mkzcdn.com`，请求时不要附带 `Referer`，否则会返回 403。
-`mangabz` 对应站点为 `https://www.mangabz.com/`。搜索参数为 `title`；阅读页先解析 `MANGABZ_IMAGE_COUNT` / `MANGABZ_CID`，再逐页请求 `chapterimage.ashx` 并解包 packed JS 中的 `d` 图片数组。图片域 `image.mangabz.com` 需要带章节页 Referer。
-`gmh` 对应站点为 `https://m.g-mh.org/`。搜索入口为 `/s/{keyword}`；详情页通过 `chapterDrawerConfig` 提取 `mid`，章节列表来自 `https://v2.apikk.top/api/v2/manga/get?mid={mid}&mode=all`。章节图片 API 返回的 `images` 可能是密文字符串，`libs/gmh/chapter_decoder.py` 会复现前端 `/assets/runtime/chapter-decoder.js` 的解码逻辑，解析器再按 `line` 拼接 `https://t40-1-4.g-mh.online` 或 `https://f40-1-4.g-mh.online`。
-`baozimh` 对应站点为 `https://baozimh.org/`。搜索入口为 `/s/{keyword}`；详情页通过 `#mangachapters[data-mid]` 等节点提取 `mid`，章节列表来自 `https://v2.apikk.top/api/manga/get?mid={mid}`。章节图片 API 与 G社类似，`images.images` 可能是密文字符串，`libs/baozimh/chapter_decoder.py` 会复现前端 `/assets/runtime/chapter-decoder.js` 的解码逻辑，解析器再按 `line` 拼接 `https://t40-1-4.g-mh.online` 或 `https://f40-1-4.g-mh.online`。
+各源补充说明：
+
+- `patternrecognition` 对应站点为 `https://www.patternrecognition.cn/`。章节图片 URL 来自 `content.mkzcdn.com`，请求时不要附带 `Referer`，否则会返回 403。
+- `mangabz` 搜索参数为 `title`；阅读页先解析 `MANGABZ_IMAGE_COUNT` / `MANGABZ_CID`，再逐页请求 `chapterimage.ashx` 并解包 packed JS 中的 `d` 图片数组。图片域 `image.mangabz.com` 需要带章节页 Referer。
+- `gmh` 搜索入口为 `/s/{keyword}`；详情页通过 `chapterDrawerConfig` 提取 `mid`，章节列表来自 `https://v2.apikk.top/api/v2/manga/get?mid={mid}&mode=all`。`libs/gmh/chapter_decoder.py` 复现前端 `/assets/runtime/chapter-decoder.js` 解码逻辑，解析器按 `line` 拼接 `https://t40-1-4.g-mh.online` 或 `https://f40-1-4.g-mh.online`。
+- `baozimh` 搜索入口为 `/s/{keyword}`；详情页通过 `#mangachapters[data-mid]` 等节点提取 `mid`，章节列表来自 `https://v2.apikk.top/api/manga/get?mid={mid}`。解码逻辑与 G社类似，使用 `libs/baozimh/chapter_decoder.py`。
+- `dongmanhi` 对应站点为 `https://www.dongmanhi.com`。纯 HTML 解析，使用 `curl_cffi` Chrome 指纹绕过防护。章节图 CDN 为 `img.dongmanhi.com`，需带站内 Referer。
+- `copymanga` 对应站点为 `https://www.2026copy.com`。搜索走 REST API（分页 offset/limit，最多合并 60 条）；详情页 HTML 提取 `ccz` 密钥，章节列表接口返回 AES 密文，由 `libs/copymanga/aes_decoder.py` 按 CryptoJS AES-CBC 逻辑解密；阅读页 HTML 提取 `cct` 密钥和 `contentKey` 密文解密图片 URL。图片域 `mangafunb.fun` 需带站点 Referer。
+- `webtoons` 使用繁体中文站 `https://www.webtoons.com/zh-hant/`。搜索走即时搜索 API；详情通过 `episodeList?titleNo=` 获取重定向 URL，再分页抓取章节列表（最多 80 页，按 `episode_no` 去重终止）；阅读页解析 `#_imageList` 图片。默认启用简体→繁体搜索转换（`s2t_search`），依赖 `zhconv`。图片 CDN `pstatic.net` 需带 `webtoons.com` Referer。
 
 ### 数据流
 
@@ -251,17 +292,21 @@ SpiderManager.get_detail(source, comic_id)
 ```python
 # --- 数据源 ---
 SOURCES = {
-    "mycomic": {...},
-    "komiic": {...},
-    "patternrecognition": {...},
-    "mangabz": {...},
-    "gmh": {...},
-    "baozimh": {...},
+    "mycomic": {"name": "MYCOMIC", "enabled": True},
+    "komiic": {"name": "KOMIIC", "enabled": True},
+    "patternrecognition": {"name": "178漫画", "enabled": True},
+    "mangabz": {"name": "MANGABZ", "enabled": True},
+    "gmh": {"name": "G社漫画", "enabled": True},
+    "baozimh": {"name": "包子漫画", "enabled": True},
+    "dongmanhi": {"name": "动漫嗨", "enabled": True},
+    "copymanga": {"name": "拷贝漫画", "enabled": True},
+    "webtoons": {"name": "WEBTOON", "enabled": True, "s2t_search": True},
 }
 
 # --- 运行模式 ---
 MODE = "gui"
 DEFAULT_SOURCE = "mycomic"
+DEFAULT_KEYWORD = ""        # 启动时预填搜索关键词，空字符串表示不预填
 
 # --- 存储路径 ---
 DATA_DIR        # 下载数据: data/
@@ -286,13 +331,17 @@ PRELOAD_PAGES = 30          # 预加载页数
 DOWNLOAD_CONCURRENCY = 4    # 下载并发数
 ```
 
+可通过 `SOURCES` 中各源的 `enabled: False` 禁用不需要的数据源；WEBTOON 的 `s2t_search: False` 可关闭搜索时的简繁自动转换。
+
 ### 技术栈
 
 | 模块 | 技术选择 |
 |------|---------|
-| HTTP 请求 | `requests` + `curl_cffi` (Cloudflare 绕过) |
+| HTTP 请求 | `requests` + `curl_cffi` (Cloudflare / TLS 指纹绕过) |
 | HTML 解析 | `BeautifulSoup4` |
 | GraphQL | JSON POST 直接请求 |
+| AES 解密 | `pycryptodome` (拷贝漫画 ccz/cct) |
+| 简繁转换 | `zhconv` (WEBTOON 搜索，可选) |
 | GUI 界面 | `tkinter` + 自定义圆角按钮 (`RoundedButton`) |
 | 数据模型 | `dataclasses` |
 | 日志 | `logging` |
@@ -305,10 +354,12 @@ DOWNLOAD_CONCURRENCY = 4    # 下载并发数
 
 - **虚拟滚动阅读器** — Canvas + 懒加载，支持上一章/下一章无缝衔接、自动预加载
 - **本地缓存优先** — 已下载的章节自动从本地读取，不消耗 API 配额
+- **首页本地漫画** — 展示 `data/` 目录中已下载的漫画，可直接进入阅读
 - **请求重试退避** — 图片下载遇到 429 (限流) / 401 (未授权) 自动等待后重试
 - **空目录防护** — 下载失败不会产生空目录，`chapter_exists` 检查目录内是否有图片文件
 - **日志区分来源** — `从网络提取到 N 张漫画图片` vs `从本地提取到 N 张漫画图片`
-- **按源定制图片请求头** — Komiic 图片带 `x-image-ticket`，178漫画封面带站内 Referer，`content.mkzcdn.com` 章节图不发送 Referer 以避免 403，MANGABZ 图片带章节页 Referer，G社漫画图片带 `m.g-mh.org` Referer，包子漫画图片带 `baozimh.org` Referer
+- **按源定制图片请求头** — Komiic 图片带 `x-image-ticket`；178漫画封面带站内 Referer，`content.mkzcdn.com` 章节图不发送 Referer；MANGABZ 图片带章节页 Referer；G社/包子漫画图片带各自站点 Referer；动漫嗨图片带 `dongmanhi.com` Referer；拷贝漫画图片带 `2026copy.com` Referer；WEBTOON 图片带 `webtoons.com` Referer
+- **WEBTOON 简繁搜索** — 简体关键词自动转繁体后搜索，提升命中率
 
 ---
 
@@ -316,14 +367,23 @@ DOWNLOAD_CONCURRENCY = 4    # 下载并发数
 
 1. 安装依赖：
    ```bash
-   pip install requests curl_cffi beautifulsoup4 pillow
+   pip install requests curl_cffi beautifulsoup4 pillow pycryptodome zhconv
    ```
+   > `zhconv` 仅 WEBTOON 简繁搜索需要，未安装时会跳过转换并输出警告。
+
 2. 运行：`python start.py`
+
 3. 选择数据源，输入关键词搜索漫画
+
 4. 点击漫画卡片查看详情和章节列表（绿色 = 已下载）
+
 5. 点击章节进入阅读器（支持虚拟滚动、上一章/下一章）
+
 6. 在详情页点击「下载选择」进入批量下载模式，使用 全选/反选 选择章节，点击「下载漫画」异步下载
+
 7. 在「我的配置」页面可粘贴 Komiic 的完整 Cookie 字符串以提升 API 配额（无 Cookie 约 300 页/天，有 Cookie 约 800 页/天）
+
+8. 在「首页」可浏览本地已下载漫画，无需联网即可阅读
 
 ## 扩展新漫画源
 
@@ -331,5 +391,6 @@ DOWNLOAD_CONCURRENCY = 4    # 下载并发数
 2. 实现 `search`、`get_detail`、`get_chapter_images` 三个抽象方法
 3. 如需 Cookie 支持，覆写 `get_http_session()` 返回带 Cookie 的 Session
 4. 如需图片鉴权，覆写 `get_image_headers()` 返回附加请求头
-5. 在 `ui/main_window.py` 的 `_setup_spiders` 中注册新爬虫
-6. 在 `start.py` 的 `SOURCES` 中添加新源配置
+5. 如需密文/签名解密，在 `libs/{source}/` 下添加解码模块
+6. 在 `ui/main_window.py` 的 `_setup_spiders` 中注册新爬虫
+7. 在 `start.py` 的 `SOURCES` 中添加新源配置

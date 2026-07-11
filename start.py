@@ -19,39 +19,57 @@ PROJECT_DIR: str = os.path.dirname(os.path.abspath(__file__))       # 项目根�
 SOURCES: dict = {
     "mycomic": {
         "name": "MYCOMIC",          # 显示名称
-        "enabled": True,            # 是否启用该数据源
+        "enabled": True,            # 是否默认启用（搜索时使用）
+        "url": "https://mycomic.com",
+        "description": "SSR 服务端渲染，HTML 解析，curl_cffi 绕过 Cloudflare",
     },
     "komiic": {
         "name": "KOMIIC",
         "enabled": True,
+        "url": "https://komiic.com",
+        "description": "SPA 前后端分离，GraphQL API + Ticket 图片鉴权，支持 Cookie 登录提升配额",
     },
     "patternrecognition": {
         "name": "178漫画",
         "enabled": True,
+        "url": "https://www.patternrecognition.cn/",
+        "description": "SSR 服务端渲染，HTML 解析，章节图来自 content.mkzcdn.com",
     },
     "mangabz": {
         "name": "MANGABZ",
         "enabled": True,
+        "url": "https://www.mangabz.com/",
+        "description": "SSR + 动态图片接口，chapterimage.ashx packed JS 解包获取图片",
     },
     "gmh": {
         "name": "G社漫画",
         "enabled": True,
+        "url": "https://m.g-mh.org/",
+        "description": "Astro 静态页 + v2.apikk.top API，章节图片密文解码",
     },
     "baozimh": {
         "name": "包子漫画",
         "enabled": True,
+        "url": "https://baozimh.org/",
+        "description": "Astro 静态页 + v2.apikk.top API，章节图片密文解码",
     },
     "dongmanhi": {
         "name": "动漫嗨",
         "enabled": True,
+        "url": "https://www.dongmanhi.com",
+        "description": "SSR 服务端渲染，HTML 解析，章节图来自 img.dongmanhi.com",
     },
     "copymanga": {
         "name": "拷贝漫画",
         "enabled": True,
+        "url": "https://www.2026copy.com",
+        "description": "搜索 REST API + 详情 HTML，章节/图片 AES-CBC 密文解密",
     },
     "webtoons": {
         "name": "WEBTOON",
         "enabled": True,
+        "url": "https://www.webtoons.com/zh-hant/",
+        "description": "LINE WEBTOON 繁体中文站，即时搜索 API + 分页章节列表",
         "s2t_search": True,         # 搜索时自动将简体关键词转为繁体
     },
 }

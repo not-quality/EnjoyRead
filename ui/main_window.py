@@ -3,11 +3,13 @@
 import asyncio
 import json
 import logging
+import math
 import os
 import queue
 import re
 import threading
 import time
+import webbrowser
 from io import BytesIO
 from tkinter import Tk, Frame, Entry, Label, Canvas, Scrollbar, messagebox, StringVar, Button
 from tkinter import ttk
@@ -163,6 +165,93 @@ class RoundedButton(Canvas):
             self._draw_button(self._bg)
 
 
+# ========== 主题切换图标按钮 ==========
+class ThemeIconButton(Canvas):
+    """顶部栏主题切换按钮，浅色模式显示月亮、深色模式显示太阳"""
+
+    def __init__(self, parent, is_dark_mode: bool, command=None, width: int = 36, height: int = 36, radius: int = 8, **kwargs) -> None:
+        """初始化主题图标按钮
+
+        Args:
+            parent: 父容器
+            is_dark_mode: 当前是否为深色/护眼模式
+            command: 点击回调
+            width: 按钮宽度
+            height: 按钮高度
+            radius: 圆角半径
+        """
+        parent_bg: str = COLORS["topbar_bg"]
+        try:
+            parent_bg = parent.cget("bg")
+        except Exception:
+            pass
+        super().__init__(parent, width=width, height=height, highlightthickness=0, bg=parent_bg, cursor="hand2", **kwargs)
+        self._is_dark_mode: bool = is_dark_mode
+        self._command = command
+        self._bg: str = COLORS["tag_bg"]
+        self._hover_bg: str = COLORS["chapter_btn_hover"]
+        self._width: int = width
+        self._height: int = height
+        self._radius: int = radius
+        self._icon_color: str = "#F59E0B" if is_dark_mode else COLORS["text"]
+        self._draw(self._bg)
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<Button-1>", self._on_click)
+
+    def _on_enter(self, _e) -> None:
+        """鼠标移入时高亮背景"""
+        self._draw(self._hover_bg)
+
+    def _on_leave(self, _e) -> None:
+        """鼠标移出时恢复背景"""
+        self._draw(self._bg)
+
+    def _on_click(self, _e) -> None:
+        """点击触发主题切换"""
+        if self._command:
+            self._command()
+
+    def _draw_round_rect(self, bg_color: str) -> None:
+        """绘制圆角矩形背景"""
+        r, w, h = self._radius, self._width, self._height
+        self.create_arc(0, 0, 2 * r, 2 * r, start=90, extent=90, fill=bg_color, outline=bg_color)
+        self.create_arc(w - 2 * r, 0, w, 2 * r, start=0, extent=90, fill=bg_color, outline=bg_color)
+        self.create_arc(0, h - 2 * r, 2 * r, h, start=180, extent=90, fill=bg_color, outline=bg_color)
+        self.create_arc(w - 2 * r, h - 2 * r, w, h, start=270, extent=90, fill=bg_color, outline=bg_color)
+        self.create_rectangle(r, 0, w - r, h, fill=bg_color, outline=bg_color)
+        self.create_rectangle(0, r, w, h - r, fill=bg_color, outline=bg_color)
+
+    def _draw_sun(self, cx: int, cy: int) -> None:
+        """绘制太阳图标"""
+        color: str = self._icon_color
+        self.create_oval(cx - 6, cy - 6, cx + 6, cy + 6, fill=color, outline=color)
+        for angle in range(0, 360, 45):
+            rad: float = angle * math.pi / 180
+            x1: int = cx + int(9 * math.cos(rad))
+            y1: int = cy + int(9 * math.sin(rad))
+            x2: int = cx + int(13 * math.cos(rad))
+            y2: int = cy + int(13 * math.sin(rad))
+            self.create_line(x1, y1, x2, y2, fill=color, width=2)
+
+    def _draw_moon(self, cx: int, cy: int, bg_color: str) -> None:
+        """绘制月亮图标"""
+        color: str = self._icon_color
+        self.create_oval(cx - 8, cy - 8, cx + 8, cy + 8, fill=color, outline=color)
+        self.create_oval(cx - 1, cy - 9, cx + 11, cy + 9, fill=bg_color, outline=bg_color)
+
+    def _draw(self, bg_color: str) -> None:
+        """重绘按钮背景与图标"""
+        self.delete("all")
+        self._bg = bg_color
+        self._draw_round_rect(bg_color)
+        cx, cy = self._width // 2, self._height // 2
+        if self._is_dark_mode:
+            self._draw_sun(cx, cy)
+        else:
+            self._draw_moon(cx, cy, bg_color)
+
+
 # ========== 侧边导航按钮 ==========
 class NavItem(Frame):
     def __init__(self, parent: Frame, text: str, command, **kw) -> None:
@@ -225,7 +314,7 @@ class MainWindow:
         self._current_source: str = start.DEFAULT_SOURCE or "mycomic"
         self._selected_sources: Set[str] = set(
             s for s, c in start.SOURCES.items() if c.get("enabled", False))
-        self._source_buttons: Dict[str, RoundedButton] = {}
+        self._source_toggle_buttons: Dict[str, RoundedButton] = {}
         self._current_detail: Optional[ComicDetail] = None
         self._search_results: Dict[str, List[ComicItem]] = {}
         self._search_statuses: Dict[str, str] = {}
@@ -263,8 +352,7 @@ class MainWindow:
         self._reader_canvas: Optional[Canvas] = None
 
         self._setup_spiders()
-        self._build_topbar()
-        self._build_main_area()
+        self._build_layout()
         self._start_pollers()
 
     def _make_cover_placeholder(self) -> ImageTk.PhotoImage:
@@ -273,63 +361,39 @@ class MainWindow:
         return ImageTk.PhotoImage(placeholder_img)
 
     def _setup_spiders(self) -> None:
-        if start.SOURCES.get("mycomic", {}).get("enabled", False):
-            self._manager.register(MycomicSpider(
-                timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT))
-        if start.SOURCES.get("komiic", {}).get("enabled", False):
-            self._manager.register(KomiicSpider(
-                timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT,
-                cookie_manager=self._cookie_manager))
-        if start.SOURCES.get("patternrecognition", {}).get("enabled", False):
-            self._manager.register(PatternRecognitionSpider(
-                timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT))
-        if start.SOURCES.get("mangabz", {}).get("enabled", False):
-            self._manager.register(MangabzSpider(
-                timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT))
-        if start.SOURCES.get("gmh", {}).get("enabled", False):
-            self._manager.register(GmhSpider(
-                timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT))
-        if start.SOURCES.get("baozimh", {}).get("enabled", False):
-            self._manager.register(BaozimhSpider(
-                timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT))
-        if start.SOURCES.get("dongmanhi", {}).get("enabled", False):
-            self._manager.register(DongmanhiSpider(
-                timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT))
-        if start.SOURCES.get("copymanga", {}).get("enabled", False):
-            self._manager.register(CopymangaSpider(
-                timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT))
-        if start.SOURCES.get("webtoons", {}).get("enabled", False):
-            self._manager.register(WebtoonsSpider(
-                timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT,
-                s2t_search=start.SOURCES.get("webtoons", {}).get("s2t_search", True)))
+        """注册全部爬虫，搜索时由 _selected_sources 决定启用哪些源"""
+        self._manager.register(MycomicSpider(
+            timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT))
+        self._manager.register(KomiicSpider(
+            timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT,
+            cookie_manager=self._cookie_manager))
+        self._manager.register(PatternRecognitionSpider(
+            timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT))
+        self._manager.register(MangabzSpider(
+            timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT))
+        self._manager.register(GmhSpider(
+            timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT))
+        self._manager.register(BaozimhSpider(
+            timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT))
+        self._manager.register(DongmanhiSpider(
+            timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT))
+        self._manager.register(CopymangaSpider(
+            timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT))
+        self._manager.register(WebtoonsSpider(
+            timeout=start.REQUEST_TIMEOUT, retry=start.REQUEST_RETRY, user_agent=start.USER_AGENT,
+            s2t_search=start.SOURCES.get("webtoons", {}).get("s2t_search", True)))
 
     # ==================== 顶部栏 ====================
 
-    def _build_topbar(self) -> None:
-        self._source_buttons.clear()
-        self._topbar_wrapper: Frame = Frame(self._root, bg=COLORS["topbar_bg"])
+    def _build_topbar(self, parent: Frame) -> None:
+        """在右侧内容区顶部构建搜索栏"""
+        self._topbar_wrapper: Frame = Frame(parent, bg=COLORS["topbar_bg"])
         self._topbar_wrapper.pack(fill="x", side="top")
         topbar: Frame = Frame(self._topbar_wrapper, bg=COLORS["topbar_bg"], padx=16, pady=10)
         topbar.pack(fill="x")
         Frame(self._topbar_wrapper, bg=COLORS["border"], height=1).pack(fill="x")
 
-        # 左：数据源多选标签
-        Label(topbar, text="数据源", bg=COLORS["topbar_bg"], fg=COLORS["text_secondary"],
-              font=("Microsoft YaHei UI", 9)).pack(side="left", padx=(0, 6))
-        for s in self._manager.sources:
-            name = start.SOURCES.get(s, {}).get("name", s.upper())
-            selected = s in self._selected_sources
-            btn = RoundedButton(topbar, text=name, width=72, height=26, radius=5,
-                                bg=COLORS["accent"] if selected else COLORS["tag_bg"],
-                                fg="#FFFFFF" if selected else COLORS["text"],
-                                hover_bg=COLORS["accent_hover"] if selected else COLORS["chapter_btn_hover"],
-                                font=("Microsoft YaHei UI", 9))
-            btn.set_active(selected)
-            btn._command = lambda s2=s: self._on_toggle_source(s2)
-            btn.pack(side="left", padx=(0, 6))
-            self._source_buttons[s] = btn
-
-        # 右：返回、搜索按钮、搜索框
+        # 右：返回、搜索按钮、搜索框（先 pack 右侧，保证左对齐控件在左边）
         RoundedButton(topbar, text="返回", command=self._on_back, width=64, height=30, radius=6,
                       bg=COLORS["tag_bg"], fg=COLORS["text"], hover_bg=COLORS["chapter_btn_hover"],
                       font=("Microsoft YaHei UI", 9)).pack(side="right", padx=(8, 0))
@@ -349,14 +413,23 @@ class MainWindow:
         if start.DEFAULT_KEYWORD:
             self._search_entry.insert(0, start.DEFAULT_KEYWORD)
 
-    # ==================== 主布局（侧边导航 + 内容区） ====================
+        # 左：主题切换图标（浅色显示月亮，深色显示太阳）
+        self._theme_toggle_btn: ThemeIconButton = ThemeIconButton(
+            topbar, is_dark_mode=self._eye_mode, command=self._on_toggle_eye_mode)
+        self._theme_toggle_btn.pack(side="left")
 
-    def _build_main_area(self, render_home: bool = True) -> None:
+    # ==================== 主布局（侧边导航 + 右侧顶栏与内容区） ====================
+
+    def _build_layout(self, render_home: bool = True) -> None:
+        """构建左侧全高导航 + 右侧顶栏与内容区"""
         self._main_area: Frame = Frame(self._root, bg=COLORS["bg"])
         self._main_area.pack(fill="both", expand=True)
         self._build_nav()
-        self._content: Frame = Frame(self._main_area, bg=COLORS["bg"])
-        self._content.pack(side="left", fill="both", expand=True)
+        self._right_area: Frame = Frame(self._main_area, bg=COLORS["bg"])
+        self._right_area.pack(side="left", fill="both", expand=True)
+        self._build_topbar(self._right_area)
+        self._content: Frame = Frame(self._right_area, bg=COLORS["bg"])
+        self._content.pack(fill="both", expand=True)
         if render_home:
             self._show_home_view()
 
@@ -371,12 +444,12 @@ class MainWindow:
         btn = NavItem(nav_frame, text="首页", command=self._on_nav_home)
         btn.pack(fill="x", padx=8, pady=(8, 2))
         self._nav_buttons["home"] = btn
+        btn_sources = NavItem(nav_frame, text="数据来源", command=self._on_nav_sources)
+        btn_sources.pack(fill="x", padx=8, pady=2)
+        self._nav_buttons["sources"] = btn_sources
         btn2 = NavItem(nav_frame, text="我的配置", command=self._on_nav_config)
         btn2.pack(fill="x", padx=8, pady=2)
         self._nav_buttons["config"] = btn2
-        eye_text = "浅色模式" if self._eye_mode else "护眼模式"
-        eye_btn = NavItem(nav_frame, text=eye_text, command=self._on_toggle_eye_mode)
-        eye_btn.pack(fill="x", padx=8, pady=2)
         self._set_nav_active("home")
 
     def _set_nav_active(self, name: str) -> None:
@@ -398,11 +471,10 @@ class MainWindow:
         for widget in self._root.winfo_children():
             widget.destroy()
 
-        self._build_topbar()
+        self._build_layout(render_home=False)
         self._search_entry.delete(0, "end")
         if keyword:
             self._search_entry.insert(0, keyword)
-        self._build_main_area(render_home=False)
         self._refresh_current_view_after_theme(reader_urls, reader_title, reader_idx)
 
     def _refresh_current_view_after_theme(self, reader_urls: List[str], reader_title: str, reader_idx: int) -> None:
@@ -413,6 +485,10 @@ class MainWindow:
         if self._current_page == "config":
             self._current_page = ""
             self._on_nav_config()
+            return
+        if self._current_page == "sources":
+            self._current_page = ""
+            self._on_nav_sources()
             return
         if self._current_view == "detail" and self._current_detail:
             self._set_nav_active("home")
@@ -444,6 +520,85 @@ class MainWindow:
         self._selected_chapters.clear()
         self._set_nav_active("home")
         self._show_home_view()
+
+    def _on_nav_sources(self) -> None:
+        """跳转到数据源管理页面"""
+        if self._current_page == "sources":
+            return
+        self._current_page = "sources"
+        self._current_view = "search"
+        self._set_nav_active("sources")
+        self._show_sources_view()
+
+    def _show_sources_view(self) -> None:
+        """渲染数据源管理页面"""
+        self._clear_content()
+        self._source_toggle_buttons.clear()
+
+        header: Frame = Frame(self._content, bg=COLORS["bg"])
+        header.pack(fill="x", padx=40, pady=(32, 8))
+        Label(header, text="数据源管理", font=("Microsoft YaHei UI", 16, "bold"),
+              bg=COLORS["bg"], fg=COLORS["text"]).pack(anchor="w")
+        self._sources_status_label: Label = Label(
+            header, text=self._format_sources_status_text(),
+            font=("Microsoft YaHei UI", 10), bg=COLORS["bg"], fg=COLORS["text_secondary"])
+        self._sources_status_label.pack(anchor="w", pady=(4, 0))
+
+        canvas, inner, _inner_id = self._make_scrollable_canvas(self._content)
+        for source_id, config in start.SOURCES.items():
+            self._build_source_card(inner, source_id, config)
+
+    def _build_source_card(self, parent: Frame, source_id: str, config: dict) -> None:
+        """构建单个数据源信息卡片"""
+        card: Frame = Frame(parent, bg=COLORS["card_bg"], padx=20, pady=16)
+        card.pack(fill="x", padx=40, pady=(0, 12))
+
+        top_row: Frame = Frame(card, bg=COLORS["card_bg"])
+        top_row.pack(fill="x")
+        display_name: str = config.get("name", source_id.upper())
+        Label(top_row, text=display_name, font=("Microsoft YaHei UI", 13, "bold"),
+              bg=COLORS["card_bg"], fg=COLORS["text"]).pack(side="left")
+        selected: bool = source_id in self._selected_sources
+        toggle_btn = RoundedButton(
+            top_row, text="已启用" if selected else "未启用", width=72, height=28, radius=6,
+            bg=COLORS["success"] if selected else COLORS["tag_bg"],
+            fg="#FFFFFF" if selected else COLORS["text"],
+            hover_bg=COLORS["success_light_hover"] if selected else COLORS["chapter_btn_hover"],
+            font=("Microsoft YaHei UI", 9),
+            command=lambda s=source_id: self._on_toggle_source(s))
+        toggle_btn.set_active(selected)
+        toggle_btn.pack(side="right")
+        self._source_toggle_buttons[source_id] = toggle_btn
+
+        info_frame: Frame = Frame(card, bg=COLORS["card_bg"])
+        info_frame.pack(fill="x", pady=(12, 0))
+        self._build_source_info_row(info_frame, "源标识", source_id)
+        site_url: str = config.get("url", "")
+        url_row: Frame = Frame(info_frame, bg=COLORS["card_bg"])
+        url_row.pack(fill="x", pady=(0, 6))
+        Label(url_row, text="网站链接", font=("Microsoft YaHei UI", 9),
+              bg=COLORS["card_bg"], fg=COLORS["text_secondary"], width=10, anchor="w").pack(side="left")
+        Label(url_row, text=site_url or "—", font=("Microsoft YaHei UI", 9),
+              bg=COLORS["card_bg"], fg=COLORS["accent"], anchor="w").pack(side="left", fill="x", expand=True)
+        if site_url:
+            RoundedButton(url_row, text="打开", width=52, height=24, radius=5,
+                          bg=COLORS["accent_light"], fg=COLORS["accent"],
+                          hover_bg=COLORS["chapter_btn_hover"],
+                          font=("Microsoft YaHei UI", 8),
+                          command=lambda u=site_url: webbrowser.open(u)).pack(side="right", padx=(8, 0))
+        description: str = config.get("description", "")
+        if description:
+            self._build_source_info_row(info_frame, "简介", description)
+
+    def _build_source_info_row(self, parent: Frame, label: str, value: str) -> None:
+        """构建数据源信息行"""
+        row: Frame = Frame(parent, bg=COLORS["card_bg"])
+        row.pack(fill="x", pady=(0, 6))
+        Label(row, text=label, font=("Microsoft YaHei UI", 9),
+              bg=COLORS["card_bg"], fg=COLORS["text_secondary"], width=10, anchor="w").pack(side="left")
+        Label(row, text=value, font=("Microsoft YaHei UI", 9),
+              bg=COLORS["card_bg"], fg=COLORS["text"], anchor="w", wraplength=680,
+              justify="left").pack(side="left", fill="x", expand=True)
 
     def _on_nav_config(self) -> None:
         if self._current_page == "config":
@@ -752,18 +907,30 @@ class MainWindow:
 
     # ==================== 搜索 ====================
 
+    def _format_sources_status_text(self) -> str:
+        """生成数据源页面顶部的启用状态说明"""
+        return "选择搜索时启用的漫画网站，已启用 {}/{} 个".format(
+            len(self._selected_sources), len(start.SOURCES))
+
     def _on_toggle_source(self, source: str) -> None:
+        """切换数据源的搜索启用状态"""
         if source in self._selected_sources:
             self._selected_sources.discard(source)
         else:
             self._selected_sources.add(source)
-        btn = self._source_buttons.get(source)
+        btn = self._source_toggle_buttons.get(source)
         if btn:
             selected = source in self._selected_sources
-            btn._bg = COLORS["accent"] if selected else COLORS["tag_bg"]
+            btn._text = "已启用" if selected else "未启用"
+            btn._bg = COLORS["success"] if selected else COLORS["tag_bg"]
             btn._fg = "#FFFFFF" if selected else COLORS["text"]
-            btn._hover_bg = COLORS["accent_hover"] if selected else COLORS["chapter_btn_hover"]
+            btn._hover_bg = COLORS["success_light_hover"] if selected else COLORS["chapter_btn_hover"]
             btn.set_active(selected)
+        if self._current_page == "sources" and hasattr(self, "_sources_status_label"):
+            try:
+                self._sources_status_label.configure(text=self._format_sources_status_text())
+            except Exception:
+                pass
 
     def _on_search(self) -> None:
         keyword = self._search_entry.get().strip()
@@ -771,7 +938,8 @@ class MainWindow:
             return
         sources = [s for s in self._manager.sources if s in self._selected_sources]
         if not sources:
-            sources = [self._manager.sources[0]] if self._manager.sources else []
+            messagebox.showwarning("提示", "请先在左侧「数据来源」页面至少启用一个数据源")
+            return
 
         self._search_token += 1
         token = self._search_token
