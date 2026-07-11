@@ -97,7 +97,9 @@ USER_AGENT: str = (                     # 全局 User-Agent 请求头
 WINDOW_TITLE: str = "EnjoyRead - 漫画阅读器"       # 窗口标题
 WINDOW_WIDTH: int = 1200                         # 窗口默认宽度 (像素)
 WINDOW_HEIGHT: int = 800                         # 窗口默认高度 (像素)
-ITEMS_PER_ROW: int = 5                           # 搜索结果/首页每行卡片数
+WINDOW_MIN_WIDTH: int = 320                      # 窗口最小宽度 (像素，适配手机窄屏)
+WINDOW_MIN_HEIGHT: int = 480                     # 窗口最小高度 (像素)
+ITEMS_PER_ROW: int = 5                           # 宽屏时每行卡片数上限参考值
 
 # --- 阅读器配置 ---
 PRELOAD_PAGES: int = 30             # 阅读器预加载页数 (前后各预加载 N 页)

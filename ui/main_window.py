@@ -11,7 +11,7 @@ import threading
 import time
 import webbrowser
 from io import BytesIO
-from tkinter import Tk, Frame, Entry, Label, Canvas, Scrollbar, messagebox, StringVar, Button
+from tkinter import Tk, Frame, Entry, Label, Canvas, messagebox, StringVar, Button
 from tkinter import ttk
 from typing import List, Optional, Dict, Set, Tuple
 from PIL import Image, ImageTk, ImageDraw
@@ -46,8 +46,26 @@ CHAPTER_TITLE_HEIGHT: int = 40
 READER_IMAGE_WIDTH: int = 800
 CARD_WIDTH: int = 160
 CARD_HEIGHT: int = 260
+CARD_GAP: int = 12
+NARROW_CARD_COLUMNS: int = 3
+MIN_CARD_WIDTH: int = 68
+HOME_CARD_ASPECT: float = 200 / 160
+SEARCH_CARD_ASPECT: float = 260 / 160
+COVER_FILL_RATIO: float = 0.9
+COVER_DISPLAY_ASPECT: float = 4 / 3
+CARD_TITLE_AREA: int = 42
+DETAIL_COVER_MAX_WIDTH: int = 160
+DETAIL_COVER_MIN_WIDTH: int = 48
 DETAIL_MIN_WIDTH: int = 760
 COLLAPSE_ROWS: int = 2  # 搜索结果每源默认显示行数
+NAV_WIDTH: int = 140
+NAV_COLLAPSED_WIDTH: int = 48
+NAV_COLLAPSE_THRESHOLD: int = 768
+CHAPTER_BTN_WIDTH: int = 140
+CHAPTER_MIN_COLS: int = 2
+CHAPTER_BTN_MIN_WIDTH: int = 48
+CHAPTER_CELL_GAP: int = 8
+CHAPTER_MAX_COLS: int = 6
 
 # ========== 主题色彩 ==========
 LIGHT_COLORS = {
@@ -167,7 +185,7 @@ class RoundedButton(Canvas):
 
 # ========== 主题切换图标按钮 ==========
 class ThemeIconButton(Canvas):
-    """顶部栏主题切换按钮，浅色模式显示月亮、深色模式显示太阳"""
+    """导航栏主题切换图标按钮，浅色模式显示月亮、深色模式显示太阳"""
 
     def __init__(self, parent, is_dark_mode: bool, command=None, width: int = 36, height: int = 36, radius: int = 8, **kwargs) -> None:
         """初始化主题图标按钮
@@ -180,7 +198,7 @@ class ThemeIconButton(Canvas):
             height: 按钮高度
             radius: 圆角半径
         """
-        parent_bg: str = COLORS["topbar_bg"]
+        parent_bg: str = COLORS["nav_bg"]
         try:
             parent_bg = parent.cget("bg")
         except Exception:
@@ -251,6 +269,118 @@ class ThemeIconButton(Canvas):
         else:
             self._draw_moon(cx, cy, bg_color)
 
+    def set_dark_mode(self, is_dark_mode: bool) -> None:
+        """更新深色模式状态并重绘图标"""
+        self._is_dark_mode = is_dark_mode
+        self._icon_color = "#F59E0B" if is_dark_mode else COLORS["text"]
+        self._draw(self._bg)
+
+
+# ========== 侧边导航图标按钮（窄屏） ==========
+class NavIconButton(Canvas):
+    """窄屏左侧导航图标按钮"""
+
+    def __init__(self, parent, icon: str, command=None, width: int = 36, height: int = 36, radius: int = 8, **kwargs) -> None:
+        """初始化导航图标按钮
+
+        Args:
+            parent: 父容器
+            icon: 图标类型 home / sources / config
+            command: 点击回调
+            width: 按钮宽度
+            height: 按钮高度
+            radius: 圆角半径
+        """
+        parent_bg: str = COLORS["nav_bg"]
+        try:
+            parent_bg = parent.cget("bg")
+        except Exception:
+            pass
+        super().__init__(parent, width=width, height=height, highlightthickness=0, bg=parent_bg, cursor="hand2", **kwargs)
+        self._icon: str = icon
+        self._command = command
+        self._active: bool = False
+        self._bg: str = COLORS["tag_bg"]
+        self._hover_bg: str = COLORS["chapter_btn_hover"]
+        self._active_bg: str = COLORS["nav_active_bg"]
+        self._icon_color: str = COLORS["text"]
+        self._active_icon_color: str = COLORS["nav_active_fg"]
+        self._width: int = width
+        self._height: int = height
+        self._radius: int = radius
+        self._draw(self._bg)
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<Button-1>", self._on_click)
+
+    def _on_enter(self, _e) -> None:
+        """鼠标移入高亮"""
+        if not self._active:
+            self._draw(self._hover_bg)
+
+    def _on_leave(self, _e) -> None:
+        """鼠标移出恢复"""
+        self._draw(self._active_bg if self._active else self._bg)
+
+    def _on_click(self, _e) -> None:
+        """点击触发导航"""
+        if self._command:
+            self._command()
+
+    def set_active(self, active: bool) -> None:
+        """设置选中态"""
+        self._active = active
+        self._draw(self._active_bg if active else self._bg)
+
+    def _draw_round_rect(self, bg_color: str) -> None:
+        """绘制圆角矩形背景"""
+        r, w, h = self._radius, self._width, self._height
+        self.create_arc(0, 0, 2 * r, 2 * r, start=90, extent=90, fill=bg_color, outline=bg_color)
+        self.create_arc(w - 2 * r, 0, w, 2 * r, start=0, extent=90, fill=bg_color, outline=bg_color)
+        self.create_arc(0, h - 2 * r, 2 * r, h, start=180, extent=90, fill=bg_color, outline=bg_color)
+        self.create_arc(w - 2 * r, h - 2 * r, w, h, start=270, extent=90, fill=bg_color, outline=bg_color)
+        self.create_rectangle(r, 0, w - r, h, fill=bg_color, outline=bg_color)
+        self.create_rectangle(0, r, w, h - r, fill=bg_color, outline=bg_color)
+
+    def _draw(self, bg_color: str) -> None:
+        """重绘按钮背景与图标"""
+        self.delete("all")
+        self._draw_round_rect(bg_color)
+        color = self._active_icon_color if self._active else self._icon_color
+        cx, cy = self._width // 2, self._height // 2
+        if self._icon == "home":
+            self._draw_home(cx, cy, color, bg_color)
+        elif self._icon == "sources":
+            self._draw_sources(cx, cy, color)
+        elif self._icon == "config":
+            self._draw_config(cx, cy, color)
+
+    def _draw_home(self, cx: int, cy: int, color: str, bg_color: str) -> None:
+        """绘制首页图标（房子）"""
+        self.create_polygon(cx, cy - 9, cx - 10, cy - 1, cx + 10, cy - 1, fill=color, outline=color)
+        self.create_rectangle(cx - 8, cy - 1, cx + 8, cy + 9, fill=color, outline=color)
+        self.create_rectangle(cx - 3, cy + 1, cx + 3, cy + 9, fill=bg_color, outline=bg_color)
+
+    def _draw_sources(self, cx: int, cy: int, color: str) -> None:
+        """绘制数据来源图标（地球/网络源）"""
+        r = 9
+        self.create_oval(cx - r, cy - r, cx + r, cy + r, outline=color, width=2)
+        self.create_oval(cx - 4, cy - r, cx + 4, cy + r, outline=color, width=1)
+        self.create_arc(cx - r, cy - 3, cx + r, cy + 3, start=0, extent=180, style="arc", outline=color, width=1)
+        self.create_arc(cx - r, cy - 3, cx + r, cy + 3, start=180, extent=180, style="arc", outline=color, width=1)
+        self.create_line(cx - r + 1, cy, cx + r - 1, cy, fill=color, width=1)
+
+    def _draw_config(self, cx: int, cy: int, color: str) -> None:
+        """绘制配置图标（齿轮）"""
+        self.create_oval(cx - 7, cy - 7, cx + 7, cy + 7, outline=color, width=2)
+        for angle in range(0, 360, 45):
+            rad = angle * math.pi / 180
+            x1 = cx + int(8 * math.cos(rad))
+            y1 = cy + int(8 * math.sin(rad))
+            x2 = cx + int(11 * math.cos(rad))
+            y2 = cy + int(11 * math.sin(rad))
+            self.create_line(x1, y1, x2, y2, fill=color, width=2)
+
 
 # ========== 侧边导航按钮 ==========
 class NavItem(Frame):
@@ -293,9 +423,14 @@ class MainWindow:
         self._root: Tk = Tk()
         self._root.title(start.WINDOW_TITLE)
         self._root.geometry(f"{start.WINDOW_WIDTH}x{start.WINDOW_HEIGHT}")
-        self._root.minsize(900, 600)
+        self._root.minsize(start.WINDOW_MIN_WIDTH, start.WINDOW_MIN_HEIGHT)
         self._root.configure(bg=COLORS["bg"])
         self._eye_mode: bool = False
+        self._current_card_layout: Tuple[int, int, int] = (start.ITEMS_PER_ROW, CARD_WIDTH, CARD_HEIGHT)
+        self._current_items_per_row: int = start.ITEMS_PER_ROW
+        self._layout_after_id: Optional[str] = None
+        self._last_layout_width: int = 0
+        self._home_source_entries: List[tuple] = []
 
         self._manager: SpiderManager = SpiderManager()
         self._data_saver: DataSaver = DataSaver(resource_dir=start.RESOURCE_DIR, data_dir=start.DATA_DIR)
@@ -355,10 +490,52 @@ class MainWindow:
         self._build_layout()
         self._start_pollers()
 
-    def _make_cover_placeholder(self) -> ImageTk.PhotoImage:
+    def _make_cover_placeholder(self, width: int = CARD_WIDTH - 10, height: int = 180) -> ImageTk.PhotoImage:
+        """生成指定尺寸的封面占位图"""
         color = (48, 52, 60) if self._eye_mode else (220, 224, 230)
-        placeholder_img = Image.new("RGB", (CARD_WIDTH - 10, 180), color)
+        placeholder_img = Image.new("RGB", (max(width, 1), max(height, 1)), color)
         return ImageTk.PhotoImage(placeholder_img)
+
+    def _calc_cover_width(self, card_w: int) -> int:
+        """计算封面展示宽度（卡片宽度的90%）"""
+        return max(int(card_w * COVER_FILL_RATIO), 24)
+
+    def _calc_cover_display_height(self, card_w: int) -> int:
+        """根据封面宽度计算展示高度（保持比例，不裁剪）"""
+        return max(int(self._calc_cover_width(card_w) * COVER_DISPLAY_ASPECT), 24)
+
+    def _calc_cover_size(self, card_w: int, card_h: int = 0) -> Tuple[int, int, int]:
+        """计算封面展示尺寸，返回 (封面宽, 封面高, 封面中心Y)"""
+        cover_w = self._calc_cover_width(card_w)
+        cover_h = self._calc_cover_display_height(card_w)
+        cover_y = 4 + cover_h // 2
+        return cover_w, cover_h, cover_y
+
+    def _calc_search_card_height(self, card_w: int) -> int:
+        """根据卡片宽度计算搜索卡片总高度（封面完整展示 + 标题区）"""
+        return self._calc_cover_display_height(card_w) + CARD_TITLE_AREA + 12
+
+    def _resize_cover_image(self, img: Image.Image, card_w: int, card_h: int = 0) -> Image.Image:
+        """将封面图缩放至卡片宽度的90%，高度按比例完整展示"""
+        cover_w = self._calc_cover_width(card_w)
+        src = img.copy()
+        scaled_h = max(int(src.height * cover_w / max(src.width, 1)), 1)
+        return src.resize((cover_w, scaled_h), Image.Resampling.LANCZOS)
+
+    def _calc_detail_cover_width(self, content_width: int) -> int:
+        """计算详情页封面展示宽度（窄屏时随页面宽度缩小）"""
+        if content_width >= 560:
+            return max(DETAIL_COVER_MIN_WIDTH, min(DETAIL_COVER_MAX_WIDTH, int(content_width * COVER_FILL_RATIO)))
+        if content_width >= 400:
+            return max(DETAIL_COVER_MIN_WIDTH, min(120, int(content_width * 0.72)))
+        return max(DETAIL_COVER_MIN_WIDTH, min(96, int(content_width * 0.58)))
+
+    def _prepare_detail_cover_photo(self, img: Image.Image, content_width: int) -> ImageTk.PhotoImage:
+        """缩放详情页封面图，保持比例且不裁剪"""
+        max_w = self._calc_detail_cover_width(content_width)
+        src = img.copy()
+        scaled_h = max(int(src.height * max_w / max(src.width, 1)), 1)
+        return ImageTk.PhotoImage(src.resize((max_w, scaled_h), Image.Resampling.LANCZOS))
 
     def _setup_spiders(self) -> None:
         """注册全部爬虫，搜索时由 _selected_sources 决定启用哪些源"""
@@ -413,10 +590,26 @@ class MainWindow:
         if start.DEFAULT_KEYWORD:
             self._search_entry.insert(0, start.DEFAULT_KEYWORD)
 
-        # 左：主题切换图标（浅色显示月亮，深色显示太阳）
-        self._theme_toggle_btn: ThemeIconButton = ThemeIconButton(
-            topbar, is_dark_mode=self._eye_mode, command=self._on_toggle_eye_mode)
-        self._theme_toggle_btn.pack(side="left")
+    def _theme_btn_text(self) -> str:
+        """护眼模式按钮文字（宽屏导航栏显示）"""
+        return "浅色模式" if self._eye_mode else "护眼模式"
+
+    def _build_nav_theme_controls(self) -> None:
+        """在「我的配置」下方构建护眼模式切换控件"""
+        self._nav_theme_text_item: NavItem = NavItem(
+            self._nav_frame, text=self._theme_btn_text(), command=self._on_toggle_eye_mode)
+        self._nav_theme_text_item.pack(fill="x", padx=8, pady=2)
+        self._nav_theme_icon_btn: ThemeIconButton = ThemeIconButton(
+            self._nav_collapsed_bar, is_dark_mode=self._eye_mode, command=self._on_toggle_eye_mode)
+        self._nav_theme_icon_btn.pack(padx=6, pady=4)
+
+    def _apply_theme_toggle_layout(self) -> None:
+        """更新护眼模式按钮文字与图标状态"""
+        if not hasattr(self, "_nav_theme_text_item"):
+            return
+        text = self._theme_btn_text()
+        self._nav_theme_text_item._label.configure(text=text)
+        self._nav_theme_icon_btn.set_dark_mode(self._eye_mode)
 
     # ==================== 主布局（侧边导航 + 右侧顶栏与内容区） ====================
 
@@ -430,30 +623,228 @@ class MainWindow:
         self._build_topbar(self._right_area)
         self._content: Frame = Frame(self._right_area, bg=COLORS["bg"])
         self._content.pack(fill="both", expand=True)
+        self._root.bind("<Configure>", self._on_root_configure)
+        self._right_area.bind("<Configure>", self._on_content_configure)
         if render_home:
             self._show_home_view()
 
+    def _is_narrow_layout(self) -> bool:
+        """当前窗口宽度是否低于导航自动折叠阈值"""
+        try:
+            return self._root.winfo_width() < NAV_COLLAPSE_THRESHOLD
+        except Exception:
+            return False
+
+    def _effective_nav_width(self) -> int:
+        """当前布局下左侧导航占用的水平宽度"""
+        return NAV_COLLAPSED_WIDTH if self._is_narrow_layout() else NAV_WIDTH
+
+    def _content_area_width(self) -> int:
+        """计算内容区可用于排列卡片的宽度"""
+        try:
+            width = self._right_area.winfo_width()
+            if width <= 1:
+                width = max(self._root.winfo_width() - self._effective_nav_width() - 4, MIN_CARD_WIDTH)
+            pad = 16 if self._is_narrow_layout() else 32
+            min_width = MIN_CARD_WIDTH * NARROW_CARD_COLUMNS + CARD_GAP * (NARROW_CARD_COLUMNS - 1)
+            return max(width - pad, min_width)
+        except Exception:
+            return max(start.WINDOW_WIDTH - NAV_WIDTH - 32, MIN_CARD_WIDTH * NARROW_CARD_COLUMNS)
+
+    def _calc_card_layout(self, available_width: Optional[int] = None) -> Tuple[int, int, int]:
+        """计算卡片网格布局，返回 (列数, 卡片宽度, 搜索卡片高度)"""
+        width = available_width if available_width is not None else self._content_area_width()
+        if not self._is_narrow_layout():
+            card_w = CARD_WIDTH
+            cols = max(1, width // (card_w + CARD_GAP))
+            return cols, card_w, self._calc_search_card_height(card_w)
+        cols = NARROW_CARD_COLUMNS
+        gaps = CARD_GAP * (cols - 1)
+        card_w = max(MIN_CARD_WIDTH, (width - gaps) // cols)
+        card_w = min(card_w, CARD_WIDTH)
+        return cols, card_w, self._calc_search_card_height(card_w)
+
+    def _calc_home_card_height(self, card_w: int) -> int:
+        """根据卡片宽度计算首页卡片高度（封面完整展示 + 标题）"""
+        return self._calc_cover_display_height(card_w) + 28
+
+    def _calc_items_per_row(self, available_width: Optional[int] = None, card_width: int = CARD_WIDTH, gap: int = CARD_GAP) -> int:
+        """根据可用宽度计算每行可放置的卡片数量"""
+        return self._calc_card_layout(available_width)[0]
+
+    def _update_card_layout_state(self) -> Tuple[int, int, int]:
+        """刷新并缓存当前卡片布局参数"""
+        layout = self._calc_card_layout()
+        self._current_card_layout = layout
+        self._current_items_per_row = layout[0]
+        card_w, card_h = layout[1], layout[2]
+        ph_w = self._calc_cover_width(card_w)
+        ph_h = self._calc_cover_display_height(card_w)
+        self._cover_placeholder = self._make_cover_placeholder(ph_w, ph_h)
+        return layout
+
+    def _card_title_font(self, card_w: int) -> tuple:
+        """根据卡片宽度选择标题字号"""
+        if card_w < 80:
+            return ("Microsoft YaHei UI", 7, "bold")
+        if card_w < 110:
+            return ("Microsoft YaHei UI", 8, "bold")
+        return ("Microsoft YaHei UI", 9, "bold")
+
+    def _detail_typography(self, content_width: int) -> dict:
+        """详情页字体与间距随内容区宽度缩放"""
+        if content_width >= 560:
+            return {
+                "title": ("Microsoft YaHei UI", 16, "bold"),
+                "meta": ("Microsoft YaHei UI", 9),
+                "tag": ("Microsoft YaHei UI", 9),
+                "desc": ("Microsoft YaHei UI", 9),
+                "chapter": ("Microsoft YaHei UI", 12, "bold"),
+                "meta_padx": 8, "meta_pady": 2, "tag_padx": 8, "tag_pady": 2,
+                "header_padx": 20, "header_pady": 16, "frame_padx": 16, "section_padx": 20,
+            }
+        if content_width >= 400:
+            return {
+                "title": ("Microsoft YaHei UI", 14, "bold"),
+                "meta": ("Microsoft YaHei UI", 8),
+                "tag": ("Microsoft YaHei UI", 8),
+                "desc": ("Microsoft YaHei UI", 8),
+                "chapter": ("Microsoft YaHei UI", 11, "bold"),
+                "meta_padx": 6, "meta_pady": 2, "tag_padx": 6, "tag_pady": 2,
+                "header_padx": 14, "header_pady": 12, "frame_padx": 10, "section_padx": 14,
+            }
+        return {
+            "title": ("Microsoft YaHei UI", 12, "bold"),
+            "meta": ("Microsoft YaHei UI", 7),
+            "tag": ("Microsoft YaHei UI", 7),
+            "desc": ("Microsoft YaHei UI", 7),
+            "chapter": ("Microsoft YaHei UI", 10, "bold"),
+            "meta_padx": 5, "meta_pady": 1, "tag_padx": 5, "tag_pady": 1,
+            "header_padx": 10, "header_pady": 10, "frame_padx": 8, "section_padx": 10,
+        }
+
+    def _calc_chapter_layout(self, available_width: Optional[int] = None) -> Tuple[int, int]:
+        """计算章节网格列数与按钮宽度，至少两列，页面窄时缩短按钮"""
+        width = available_width if available_width is not None else self._content_area_width()
+        usable = max(width - 32, CHAPTER_BTN_MIN_WIDTH * CHAPTER_MIN_COLS + CHAPTER_CELL_GAP)
+        ch_cols = min(CHAPTER_MAX_COLS, max(CHAPTER_MIN_COLS, usable // (CHAPTER_BTN_MIN_WIDTH + CHAPTER_CELL_GAP)))
+        btn_width = (usable - CHAPTER_CELL_GAP * (ch_cols - 1)) // ch_cols
+        btn_width = max(CHAPTER_BTN_MIN_WIDTH, min(CHAPTER_BTN_WIDTH, btn_width))
+        return ch_cols, btn_width
+
+    def _format_chapter_btn_text(self, title: str, btn_width: int) -> str:
+        """根据按钮宽度截短章节标签文字"""
+        max_chars = max(3, btn_width // 9)
+        if len(title) <= max_chars:
+            return title
+        return title[: max(2, max_chars - 1)] + "…"
+
+    def _chapter_btn_font(self, btn_width: int) -> tuple:
+        """根据按钮宽度选择章节标签字号"""
+        if btn_width < 60:
+            return ("Microsoft YaHei UI", 7)
+        if btn_width < 90:
+            return ("Microsoft YaHei UI", 8)
+        return ("Microsoft YaHei UI", 9)
+
+    def _calc_chapter_cols(self, available_width: Optional[int] = None) -> int:
+        """根据可用宽度计算章节按钮每行列数"""
+        return self._calc_chapter_layout(available_width)[0]
+
     def _build_nav(self) -> None:
-        nav_frame: Frame = Frame(self._main_area, bg=COLORS["nav_bg"], width=140)
-        nav_frame.pack(side="left", fill="y")
-        nav_frame.pack_propagate(False)
-        Frame(self._main_area, bg=COLORS["border"], width=1).pack(side="left", fill="y")
-        Label(nav_frame, text="EnjoyRead", bg=COLORS["nav_bg"], fg=COLORS["text"],
+        """构建左侧导航栏，窄屏时切换为图标按钮"""
+        self._nav_slot: Frame = Frame(self._main_area, bg=COLORS["nav_bg"], width=NAV_WIDTH)
+        self._nav_slot.pack(side="left", fill="y")
+        self._nav_slot.pack_propagate(False)
+        self._nav_border: Frame = Frame(self._main_area, bg=COLORS["border"], width=1)
+        self._nav_border.pack(side="left", fill="y")
+        self._nav_collapsed_bar: Frame = Frame(self._nav_slot, bg=COLORS["nav_bg"])
+        self._nav_frame: Frame = Frame(self._nav_slot, bg=COLORS["nav_bg"])
+        Label(self._nav_frame, text="EnjoyRead", bg=COLORS["nav_bg"], fg=COLORS["text"],
               font=("Microsoft YaHei UI", 13, "bold"), pady=16).pack(fill="x")
         self._nav_buttons: Dict[str, NavItem] = {}
-        btn = NavItem(nav_frame, text="首页", command=self._on_nav_home)
-        btn.pack(fill="x", padx=8, pady=(8, 2))
-        self._nav_buttons["home"] = btn
-        btn_sources = NavItem(nav_frame, text="数据来源", command=self._on_nav_sources)
-        btn_sources.pack(fill="x", padx=8, pady=2)
-        self._nav_buttons["sources"] = btn_sources
-        btn2 = NavItem(nav_frame, text="我的配置", command=self._on_nav_config)
-        btn2.pack(fill="x", padx=8, pady=2)
-        self._nav_buttons["config"] = btn2
+        self._nav_icon_buttons: Dict[str, NavIconButton] = {}
+        nav_defs = [
+            ("home", "首页", self._on_nav_home),
+            ("sources", "数据来源", self._on_nav_sources),
+            ("config", "我的配置", self._on_nav_config),
+        ]
+        for idx, (key, text, handler) in enumerate(nav_defs):
+            cmd = lambda h=handler: self._on_nav_with_collapse(h)
+            text_btn = NavItem(self._nav_frame, text=text, command=cmd)
+            text_btn.pack(fill="x", padx=8, pady=(8, 2) if idx == 0 else 2)
+            self._nav_buttons[key] = text_btn
+            icon_btn = NavIconButton(self._nav_collapsed_bar, icon=key, command=cmd)
+            icon_btn.pack(padx=6, pady=4)
+            self._nav_icon_buttons[key] = icon_btn
+        self._build_nav_theme_controls()
         self._set_nav_active("home")
+        self._apply_nav_layout()
+
+    def _on_nav_with_collapse(self, callback) -> None:
+        """导航项点击后执行回调"""
+        callback()
+
+    def _apply_nav_layout(self) -> None:
+        """根据窗口宽度应用导航栏布局（文字 / 图标）"""
+        narrow = self._is_narrow_layout()
+        if narrow:
+            self._nav_slot.configure(width=NAV_COLLAPSED_WIDTH)
+            self._nav_collapsed_bar.pack(fill="both", expand=True)
+            self._nav_frame.pack_forget()
+        else:
+            self._nav_slot.configure(width=NAV_WIDTH)
+            self._nav_collapsed_bar.pack_forget()
+            self._nav_frame.pack(fill="both", expand=True)
+        self._apply_theme_toggle_layout()
+        self._schedule_responsive_refresh()
+
+    def _on_root_configure(self, event) -> None:
+        """窗口尺寸变化时更新导航与卡片布局"""
+        if event.widget is not self._root:
+            return
+        self._apply_nav_layout()
+
+    def _on_content_configure(self, event) -> None:
+        """内容区宽度变化时触发卡片换行重排"""
+        if event.widget is not self._right_area or event.width <= 1:
+            return
+        if event.width == self._last_layout_width:
+            return
+        self._last_layout_width = event.width
+        self._schedule_responsive_refresh()
+
+    def _schedule_responsive_refresh(self) -> None:
+        """防抖调度响应式布局刷新"""
+        if self._layout_after_id is not None:
+            try:
+                self._root.after_cancel(self._layout_after_id)
+            except Exception:
+                pass
+        self._layout_after_id = self._root.after(120, self._refresh_responsive_layout)
+
+    def _refresh_responsive_layout(self) -> None:
+        """窗口宽度变化后刷新卡片网格列数与尺寸"""
+        self._layout_after_id = None
+        new_layout = self._calc_card_layout()
+        if new_layout == self._current_card_layout:
+            return
+        self._update_card_layout_state()
+        if self._current_view == "list" and self._current_page == "home" and self._search_results:
+            offset = self._current_list_scroll_offset()
+            total = sum(len(v) for v in self._search_results.values())
+            self._show_multi_comic_list(self._search_results, total, scroll_to=offset)
+            return
+        if self._current_view == "search" and self._current_page == "home":
+            self._show_home_view()
+            return
+        if self._current_view == "detail" and self._current_detail:
+            self._show_detail_view(self._current_detail)
 
     def _set_nav_active(self, name: str) -> None:
         for key, btn in self._nav_buttons.items():
+            btn.set_active(key == name)
+        for key, btn in getattr(self, "_nav_icon_buttons", {}).items():
             btn.set_active(key == name)
 
     def _on_toggle_eye_mode(self) -> None:
@@ -743,66 +1134,80 @@ class MainWindow:
         if not source_entries:
             Label(self._content, text="暂无本地漫画，请搜索并下载", bg=COLORS["bg"],
                   fg=COLORS["text_secondary"], font=("Microsoft YaHei UI", 14)).pack(expand=True)
+            self._home_source_entries = []
             return
 
+        self._home_source_entries = source_entries
+        items_per_row, card_w, _card_h = self._update_card_layout_state()
+        home_h = self._calc_home_card_height(card_w)
         canvas, inner, inner_id = self._make_scrollable_canvas(self._content)
-        HCARD_W, HCARD_H = 160, 200
         for source, display_name, titles in source_entries:
             Label(inner, text=f"[{display_name}]", bg=COLORS["bg"], fg=COLORS["accent"],
                   font=("Microsoft YaHei UI", 11, "bold"), anchor="w").pack(padx=16, pady=(10, 4))
-            box_width = start.ITEMS_PER_ROW * (HCARD_W + 12)
-            num_rows = (len(titles) + start.ITEMS_PER_ROW - 1) // start.ITEMS_PER_ROW
-            box_height = num_rows * (HCARD_H + 12) + 16
+            box_width = min(self._content_area_width(), items_per_row * (card_w + CARD_GAP))
+            num_rows = (len(titles) + items_per_row - 1) // items_per_row
+            box_height = num_rows * (home_h + CARD_GAP) + 16
             big_box = Canvas(inner, bg=COLORS["bg"], highlightthickness=0,
                             width=box_width, height=box_height)
             self._draw_rounded_box(big_box, box_width, box_height, 10,
                                   COLORS["card_bg"], COLORS["border"])
-            big_box.pack(pady=4)
+            big_box.pack(pady=4, anchor="center")
             for i, title in enumerate(titles):
-                row, col = i // start.ITEMS_PER_ROW, i % start.ITEMS_PER_ROW
-                card_cv = self._create_home_card(big_box, title, source, row, col)
-                x = 6 + col * (HCARD_W + 12)
-                y = 8 + row * (HCARD_H + 12)
+                row, col = i // items_per_row, i % items_per_row
+                card_cv = self._create_home_card(big_box, title, source, card_w, home_h)
+                x = 6 + col * (card_w + CARD_GAP)
+                y = 8 + row * (home_h + CARD_GAP)
                 win_id = big_box.create_window(x, y, window=card_cv, anchor="nw")
                 card_cv._hc_win_id = win_id
 
-    def _create_home_card(self, parent: Canvas, title: str, source: str, row: int, col: int) -> Canvas:
-        title_path = os.path.join(start.DATA_DIR, source, title)
-        CARD_W, CARD_H, RADIUS = 160, 200, 4
-        card = Canvas(parent, width=CARD_W, height=CARD_H,
-                      bg=COLORS["bg"], highlightthickness=0)
-        cache_key = f"{source}_{title}"
-        has_cover = os.path.isfile(os.path.join(title_path, "info", "cover.jpg"))
+    def _load_home_cover_photo(self, source: str, title: str, card_w: int, card_h: int) -> Optional[ImageTk.PhotoImage]:
+        """按当前卡片尺寸加载首页封面图"""
+        cover_path = os.path.join(start.DATA_DIR, source, title, "info", "cover.jpg")
+        if not os.path.isfile(cover_path):
+            return None
+        cache_key = f"{source}_{title}_{card_w}x{card_h}"
+        if cache_key in self._local_cover_cache:
+            return self._local_cover_cache[cache_key]
+        try:
+            img = Image.open(cover_path)
+            img = self._resize_cover_image(img, card_w, card_h)
+            photo = ImageTk.PhotoImage(img)
+            self._local_cover_cache[cache_key] = photo
+            return photo
+        except Exception:
+            return None
+
+    def _create_home_card(self, parent: Canvas, title: str, source: str, card_w: int, card_h: int) -> Canvas:
+        """创建首页本地漫画卡片"""
+        radius = max(2, min(4, card_w // 40))
+        card = Canvas(parent, width=card_w, height=card_h, bg=COLORS["bg"], highlightthickness=0)
+        cover_w, cover_h, cover_y = self._calc_cover_size(card_w, card_h)
+        label_y = card_h - max(10, int(card_h * 0.08))
+        text_width = max(card_w - 10, 24)
         card._hc_source = source
         card._hc_title = title
         card._hc_cover_text = title[:8]
         card._hc_label_text = title[:12]
-        card._hc_cover_key = cache_key
-        card._hc_has_cover = has_cover and cache_key in self._local_cover_cache
+        card._hc_card_w = card_w
+        card._hc_card_h = card_h
+        card._hc_cover_w = cover_w
+        card._hc_cover_h = cover_h
+        card._hc_cover_y = cover_y
+        card._hc_label_y = label_y
+        card._hc_text_width = text_width
+        card._hc_radius = radius
         card._hc_parent = parent
-        self._draw_rounded_box(card, CARD_W, CARD_H, RADIUS,
-                               COLORS["card_bg"], COLORS["border"])
-        cover_id = card.create_text(CARD_W // 2, 88, text=title[:8],
-                                    fill=COLORS["text_secondary"],
-                                    font=("Microsoft YaHei UI", 8))
-        if has_cover:
-            if cache_key in self._local_cover_cache:
-                card.delete(cover_id)
-                card.create_image(CARD_W // 2, 88, image=self._local_cover_cache[cache_key])
-            else:
-                try:
-                    img = Image.open(os.path.join(title_path, "info", "cover.jpg"))
-                    img.thumbnail((150, 160), Image.LANCZOS)
-                    photo = ImageTk.PhotoImage(img)
-                    self._local_cover_cache[cache_key] = photo
-                    card._hc_has_cover = True
-                    card.delete(cover_id)
-                    card.create_image(CARD_W // 2, 88, image=photo)
-                except Exception:
-                    pass
-        card.create_text(CARD_W // 2, CARD_H - 20, text=title[:12],
-                         fill=COLORS["text"], font=("Microsoft YaHei UI", 9, "bold"),
-                         width=150, justify="center")
+        self._draw_rounded_box(card, card_w, card_h, radius, COLORS["card_bg"], COLORS["border"])
+        cover_id = card.create_text(card_w // 2, cover_y, text=title[:8], fill=COLORS["text_secondary"],
+                                    font=("Microsoft YaHei UI", max(6, min(8, card_w // 20))))
+        cover_photo = self._load_home_cover_photo(source, title, card_w, card_h)
+        card._hc_has_cover = cover_photo is not None
+        card._hc_cover_key = f"{source}_{title}_{card_w}x{card_h}"
+        if cover_photo is not None:
+            card.delete(cover_id)
+            card.create_image(card_w // 2, cover_y, image=cover_photo)
+        card.create_text(card_w // 2, label_y, text=title[:12], fill=COLORS["text"],
+                         font=self._card_title_font(card_w), width=text_width, justify="center")
         card.bind("<Button-1>", lambda e, s=source, t=title: self._on_open_local_comic(s, t))
         card.bind("<Enter>", lambda e, c=card: self._on_home_card_enter(c))
         card.bind("<Leave>", lambda e, c=card: self._on_home_card_leave(c))
@@ -815,7 +1220,7 @@ class MainWindow:
         big_box: Canvas = card._hc_parent
         coords = big_box.coords(card._hc_win_id)
         x, y = coords[0], coords[1]
-        self._draw_shadow(big_box, card._hc_win_id, x, y)
+        self._draw_shadow(big_box, card._hc_win_id, x, y, card._hc_card_w, card._hc_card_h)
         self._redraw_home_card(card, COLORS["card_hover_fill"], COLORS["shadow"])
 
     def _on_home_card_leave(self, card: Canvas) -> None:
@@ -827,36 +1232,37 @@ class MainWindow:
         self._redraw_home_card(card, COLORS["card_bg"], COLORS["border"])
 
     def _redraw_home_card(self, card: Canvas, fill: str, border: str) -> None:
-        CARD_W, CARD_H, RADIUS = 160, 200, 4
+        """重绘首页卡片（悬停态）"""
+        card_w, card_h = card._hc_card_w, card._hc_card_h
         card.delete("all")
-        self._draw_rounded_box(card, CARD_W, CARD_H, RADIUS, fill, border)
+        self._draw_rounded_box(card, card_w, card_h, card._hc_radius, fill, border)
         if card._hc_has_cover and card._hc_cover_key in self._local_cover_cache:
-            card.create_image(CARD_W // 2, 88, image=self._local_cover_cache[card._hc_cover_key])
+            card.create_image(card_w // 2, card._hc_cover_y, image=self._local_cover_cache[card._hc_cover_key])
         else:
-            card.create_text(CARD_W // 2, 88, text=card._hc_cover_text,
+            card.create_text(card_w // 2, card._hc_cover_y, text=card._hc_cover_text,
                             fill=COLORS["text_secondary"],
-                            font=("Microsoft YaHei UI", 8))
-        card.create_text(CARD_W // 2, CARD_H - 20, text=card._hc_label_text,
-                         fill=COLORS["text"], font=("Microsoft YaHei UI", 9, "bold"),
-                         width=150, justify="center")
+                            font=("Microsoft YaHei UI", max(6, min(8, card_w // 20))))
+        card.create_text(card_w // 2, card._hc_label_y, text=card._hc_label_text,
+                         fill=COLORS["text"], font=self._card_title_font(card_w),
+                         width=card._hc_text_width, justify="center")
 
-    def _draw_shadow(self, big_box: Canvas, win_id: int, x: float, y: float) -> None:
-        CARD_W, CARD_H, SHADOW_R = 160, 200, 6
+    def _draw_shadow(self, big_box: Canvas, win_id: int, x: float, y: float, card_w: int, card_h: int) -> None:
+        """绘制首页卡片悬停阴影"""
+        shadow_r = max(2, min(6, card_w // 26))
         sx, sy = x + 3, y + 3
-        r = SHADOW_R
-        d = r * 2
+        r, d = shadow_r, shadow_r * 2
         items = [
             big_box.create_arc(sx, sy, sx + d, sy + d, start=90, extent=90,
                               fill=COLORS["shadow"], outline=COLORS["shadow"]),
-            big_box.create_arc(sx + CARD_W - d, sy, sx + CARD_W, sy + d, start=0, extent=90,
+            big_box.create_arc(sx + card_w - d, sy, sx + card_w, sy + d, start=0, extent=90,
                               fill=COLORS["shadow"], outline=COLORS["shadow"]),
-            big_box.create_arc(sx, sy + CARD_H - d, sx + d, sy + CARD_H, start=180, extent=90,
+            big_box.create_arc(sx, sy + card_h - d, sx + d, sy + card_h, start=180, extent=90,
                               fill=COLORS["shadow"], outline=COLORS["shadow"]),
-            big_box.create_arc(sx + CARD_W - d, sy + CARD_H - d, sx + CARD_W, sy + CARD_H,
+            big_box.create_arc(sx + card_w - d, sy + card_h - d, sx + card_w, sy + card_h,
                               start=270, extent=90, fill=COLORS["shadow"], outline=COLORS["shadow"]),
-            big_box.create_rectangle(sx + r, sy, sx + CARD_W - r, sy + CARD_H,
+            big_box.create_rectangle(sx + r, sy, sx + card_w - r, sy + card_h,
                                     fill=COLORS["shadow"], outline=COLORS["shadow"]),
-            big_box.create_rectangle(sx, sy + r, sx + CARD_W, sy + CARD_H - r,
+            big_box.create_rectangle(sx, sy + r, sx + card_w, sy + card_h - r,
                                     fill=COLORS["shadow"], outline=COLORS["shadow"]),
         ]
         self._shadow_items[win_id] = items
@@ -1010,7 +1416,9 @@ class MainWindow:
         Label(inner, text=title_text, bg=COLORS["bg"], fg=COLORS["text"],
               font=("Microsoft YaHei UI", 13, "bold")).pack(pady=(16, 12))
 
-        limit = COLLAPSE_ROWS * start.ITEMS_PER_ROW
+        limit = COLLAPSE_ROWS * self._calc_items_per_row()
+        items_per_row, card_w, card_h = self._update_card_layout_state()
+        inner_pad = max(4, min(12, card_w // 16))
         for source in source_order:
             results = results_dict.get(source, [])
             count = len(results)
@@ -1031,17 +1439,17 @@ class MainWindow:
                 continue
 
             show_count = count if source in self._expanded_sources else min(count, limit)
-            grid_width = start.ITEMS_PER_ROW * (CARD_WIDTH + 12)
+            grid_width = items_per_row * (card_w + CARD_GAP)
             grid_frame = Frame(inner, bg=COLORS["bg"], width=grid_width)
-            grid_frame.pack(pady=(0, 4))
+            grid_frame.pack(pady=(0, 4), anchor="center")
             grid_frame.grid_propagate(False)
             grid_frame.configure(width=grid_width)
             for i in range(show_count):
                 item = results[i]
-                row, col = i // start.ITEMS_PER_ROW, i % start.ITEMS_PER_ROW
-                self._create_search_card(grid_frame, item, row, col)
-            num_rows = (show_count + start.ITEMS_PER_ROW - 1) // start.ITEMS_PER_ROW
-            grid_frame.configure(height=num_rows * (CARD_HEIGHT + 12))
+                row, col = i // items_per_row, i % items_per_row
+                self._create_search_card(grid_frame, item, row, col, card_w, card_h, inner_pad)
+            num_rows = (show_count + items_per_row - 1) // items_per_row
+            grid_frame.configure(height=num_rows * (card_h + CARD_GAP))
 
             if count > limit:
                 if source in self._expanded_sources:
@@ -1087,67 +1495,75 @@ class MainWindow:
             pass
         return 0.0
 
-    def _create_search_card(self, parent: Frame, item: ComicItem, row: int, col: int) -> None:
-        SC_RADIUS = 6
-        card_cv = Canvas(parent, bg=COLORS["bg"], highlightthickness=0,
-                        width=CARD_WIDTH, height=CARD_HEIGHT)
-        self._draw_rounded_box(card_cv, CARD_WIDTH, CARD_HEIGHT, SC_RADIUS,
-                              COLORS["card_bg"], COLORS["border"])
-        card_cv.grid(row=row, column=col, padx=6, pady=6, sticky="nw")
+    def _create_search_card(self, parent: Frame, item: ComicItem, row: int, col: int, card_w: int, card_h: int, inner_pad: int) -> None:
+        """创建搜索结果漫画卡片"""
+        sc_radius = max(3, min(6, card_w // 26))
+        card_cv = Canvas(parent, bg=COLORS["bg"], highlightthickness=0, width=card_w, height=card_h)
+        card_cv._card_w = card_w
+        card_cv._card_h = card_h
+        card_cv._card_radius = sc_radius
+        card_cv._card_inner_pad = inner_pad
+        cover_w, cover_h, _ = self._calc_cover_size(card_w, card_h)
+        card_cv._cover_w = cover_w
+        card_cv._cover_h = cover_h
+        self._draw_rounded_box(card_cv, card_w, card_h, sc_radius, COLORS["card_bg"], COLORS["border"])
+        card_cv.grid(row=row, column=col, padx=CARD_GAP // 2, pady=CARD_GAP // 2, sticky="nw")
         inner = Frame(card_cv, bg=COLORS["card_bg"])
-        card_cv.create_window(CARD_WIDTH // 2, CARD_HEIGHT // 2, window=inner,
-                             width=CARD_WIDTH - 12, height=CARD_HEIGHT - 12)
-        # 封面
+        card_cv.create_window(card_w // 2, 4, window=inner, anchor="n", width=card_w - inner_pad)
         cover_label = Label(inner, bg=COLORS["card_bg"], image=self._cover_placeholder)
         cover_label.image = self._cover_placeholder
-        cover_label.pack(fill="both", expand=True, padx=4, pady=(4, 2))
+        cover_label.pack(pady=(2, 2))
         if item.cover_url:
-            if item.comic_id in self._cover_cache:
+            cache_key = f"{item.comic_id}_{card_w}x{card_h}"
+            if cache_key in self._cover_cache:
+                cover_label.config(image=self._cover_cache[cache_key], text="")
+            elif item.comic_id in self._cover_cache and card_w >= CARD_WIDTH - 10:
                 cover_label.config(image=self._cover_cache[item.comic_id], text="")
             else:
-                self._cover_executor.submit(self._download_cover, item.comic_id, item.cover_url, cover_label)
-        # 标题
-        Label(inner, text=item.title, wraplength=CARD_WIDTH - 18, justify="center",
-              bg=COLORS["card_bg"], fg=COLORS["text"], font=("Microsoft YaHei UI", 8, "bold")).pack(padx=4, pady=(2, 0))
+                self._cover_executor.submit(self._download_cover, item.comic_id, item.cover_url, cover_label, card_w, card_h)
+        title_font = self._card_title_font(card_w)
+        chapter_font = ("Microsoft YaHei UI", max(6, min(7, card_w // 24)))
+        Label(inner, text=item.title, wraplength=max(card_w - inner_pad - 6, 24), justify="center",
+              bg=COLORS["card_bg"], fg=COLORS["text"], font=title_font).pack(padx=2, pady=(1, 0))
         if item.latest_chapter:
             Label(inner, text=item.latest_chapter, bg=COLORS["card_bg"],
-                  fg=COLORS["accent"], font=("Microsoft YaHei UI", 7)).pack(padx=4)
-        # 点击
+                  fg=COLORS["accent"], font=chapter_font).pack(padx=2)
         for w in inner.winfo_children():
             w.bind("<Button-1>", lambda e, i=item: self._on_select_comic(i))
         inner.bind("<Button-1>", lambda e, i=item: self._on_select_comic(i))
         card_cv.bind("<Button-1>", lambda e, i=item: self._on_select_comic(i))
-        # 悬停
-        card_cv.bind("<Enter>", lambda e, c=card_cv, f=inner, r=SC_RADIUS: self._on_search_card_enter(c, f, r))
-        card_cv.bind("<Leave>", lambda e, c=card_cv, f=inner, r=SC_RADIUS: self._on_search_card_leave(c, f, r))
+        card_cv.bind("<Enter>", lambda e, c=card_cv, f=inner: self._on_search_card_enter(c, f))
+        card_cv.bind("<Leave>", lambda e, c=card_cv, f=inner: self._on_search_card_leave(c, f))
 
-    def _on_search_card_enter(self, card_cv: Canvas, inner: Frame, radius: int) -> None:
+    def _on_search_card_enter(self, card_cv: Canvas, inner: Frame) -> None:
+        """搜索结果卡片悬停进入"""
+        card_w, card_h, radius, inner_pad = card_cv._card_w, card_cv._card_h, card_cv._card_radius, card_cv._card_inner_pad
         card_cv.delete("all")
-        self._draw_rounded_box(card_cv, CARD_WIDTH, CARD_HEIGHT, radius,
-                              COLORS["card_bg"], COLORS["shadow"])
-        card_cv.create_window(CARD_WIDTH // 2, CARD_HEIGHT // 2, window=inner,
-                             width=CARD_WIDTH - 12, height=CARD_HEIGHT - 12)
+        self._draw_rounded_box(card_cv, card_w, card_h, radius, COLORS["card_bg"], COLORS["shadow"])
+        card_cv.create_window(card_w // 2, 4, window=inner, anchor="n", width=card_w - inner_pad)
 
-    def _on_search_card_leave(self, card_cv: Canvas, inner: Frame, radius: int) -> None:
+    def _on_search_card_leave(self, card_cv: Canvas, inner: Frame) -> None:
+        """搜索结果卡片悬停离开"""
+        card_w, card_h, radius, inner_pad = card_cv._card_w, card_cv._card_h, card_cv._card_radius, card_cv._card_inner_pad
         card_cv.delete("all")
-        self._draw_rounded_box(card_cv, CARD_WIDTH, CARD_HEIGHT, radius,
-                              COLORS["card_bg"], COLORS["border"])
-        card_cv.create_window(CARD_WIDTH // 2, CARD_HEIGHT // 2, window=inner,
-                             width=CARD_WIDTH - 12, height=CARD_HEIGHT - 12)
+        self._draw_rounded_box(card_cv, card_w, card_h, radius, COLORS["card_bg"], COLORS["border"])
+        card_cv.create_window(card_w // 2, 4, window=inner, anchor="n", width=card_w - inner_pad)
 
-    def _download_cover(self, comic_id: str, cover_url: str, label: Label) -> None:
+    def _download_cover(self, comic_id: str, cover_url: str, label: Label, card_w: int = CARD_WIDTH, card_h: int = CARD_HEIGHT) -> None:
+        """下载搜索卡片封面"""
         try:
             resp = self._fetch_image(cover_url)
-            self._cover_queue.put((comic_id, resp.content, label))
+            self._cover_queue.put((comic_id, resp.content, label, card_w, card_h))
         except Exception:
             pass
 
     def _download_detail_cover(self, cover_url: str, label: Label) -> None:
+        """下载详情页封面（保持比例完整展示）"""
         try:
             resp = self._fetch_image(cover_url)
             img = Image.open(BytesIO(resp.content))
-            img.thumbnail((140, 180), Image.LANCZOS)
-            photo = ImageTk.PhotoImage(img)
+            content_width = getattr(self, "_detail_content_width", start.WINDOW_WIDTH - NAV_WIDTH)
+            photo = self._prepare_detail_cover_photo(img, content_width)
             self._detail_cover_photo = photo
             self._root.after(0, lambda: label.config(image=photo, text="") if label.winfo_exists() else None)
         except Exception:
@@ -1188,23 +1604,22 @@ class MainWindow:
         self._chapter_card_refs.clear()
 
         canvas, inner, inner_id = self._make_scrollable_canvas(self._content)
+        content_width = self._content_area_width()
+        self._detail_content_width = content_width
+        typo = self._detail_typography(content_width)
+        cover_w = self._calc_detail_cover_width(content_width)
+        title_wrap = max(80, content_width - typo["frame_padx"] * 2 - typo["header_padx"] * 2 - cover_w - 20)
+        desc_wrap = max(120, content_width - typo["frame_padx"] * 2 - typo["header_padx"] * 2)
 
-        # 信息区（固定最小宽度）
-        header_frame = Frame(inner, bg=COLORS["card_bg"], padx=20, pady=16)
-        header_frame.pack(padx=20, pady=(16, 0), anchor="center")
-        Frame(header_frame, bg=COLORS["card_bg"], height=0, width=DETAIL_MIN_WIDTH).pack(fill="x")
+        # 信息区：上行左文右封面，下行通栏描述
+        header_frame = Frame(inner, bg=COLORS["card_bg"], padx=typo["header_padx"], pady=typo["header_pady"])
+        header_frame.pack(padx=typo["frame_padx"], pady=(typo["frame_padx"], 0), fill="x")
 
-        # 左右栏
-        header_content = Frame(header_frame, bg=COLORS["card_bg"])
-        header_content.pack(fill="x")
+        header_top = Frame(header_frame, bg=COLORS["card_bg"])
+        header_top.pack(fill="x")
 
-        # 左栏：标题 + 元信息 + 标签 + 简介
-        header_left = Frame(header_content, bg=COLORS["card_bg"])
-        header_left.pack(side="left", fill="both", expand=True)
-
-        # 右栏：封面
-        header_right = Frame(header_content, bg=COLORS["card_bg"])
-        header_right.pack(side="right", padx=(16, 0))
+        header_left = Frame(header_top, bg=COLORS["card_bg"])
+        header_right = Frame(header_top, bg=COLORS["card_bg"])
         self._detail_cover_photo = None
         cover_label = Label(header_right, bg=COLORS["tag_bg"], text="封面",
                             fg=COLORS["text_secondary"],
@@ -1219,18 +1634,17 @@ class MainWindow:
             if os.path.isfile(cover_path):
                 try:
                     img = Image.open(cover_path)
-                    img.thumbnail((140, 180), Image.LANCZOS)
-                    self._detail_cover_photo = ImageTk.PhotoImage(img)
+                    self._detail_cover_photo = self._prepare_detail_cover_photo(img, content_width)
                     cover_label.config(image=self._detail_cover_photo, text="")
                 except Exception:
                     pass
 
-        Label(header_left, text=detail.title, font=("Microsoft YaHei UI", 16, "bold"),
-              bg=COLORS["card_bg"], fg=COLORS["text"]).pack(anchor="w", pady=(0, 8))
+        Label(header_left, text=detail.title, font=typo["title"], wraplength=title_wrap, justify="left",
+              bg=COLORS["card_bg"], fg=COLORS["text"]).pack(anchor="w", pady=(0, 6))
 
-        # 元信息标签
+        # 元信息标签（作者/年份/地区/状态）
         meta_frame = Frame(header_left, bg=COLORS["card_bg"])
-        meta_frame.pack(anchor="w", fill="x", pady=(0, 8))
+        meta_frame.pack(anchor="w", fill="x", pady=(0, 6))
         for meta in filter(None, [
             f"作者: {detail.author}" if detail.author else "",
             f"年份: {detail.year}" if detail.year else "",
@@ -1238,30 +1652,36 @@ class MainWindow:
             f"状态: {detail.status}" if detail.status else "",
         ]):
             Label(meta_frame, text=meta, bg=COLORS["tag_bg"], fg=COLORS["text_secondary"],
-                  padx=8, pady=2, font=("Microsoft YaHei UI", 9)).pack(side="left", padx=(0, 6))
+                  padx=typo["meta_padx"], pady=typo["meta_pady"], font=typo["meta"]).pack(side="left", padx=(0, 4))
 
+        # 题材标签
         if detail.tags:
             tag_frame = Frame(header_left, bg=COLORS["card_bg"])
-            tag_frame.pack(anchor="w", fill="x", pady=(0, 8))
+            tag_frame.pack(anchor="w", fill="x")
             for t in detail.tags[:8]:
                 Label(tag_frame, text=t, bg=COLORS["accent_light"], fg=COLORS["accent"],
-                      padx=8, pady=2, font=("Microsoft YaHei UI", 9)).pack(side="left", padx=(0, 4))
+                      padx=typo["tag_padx"], pady=typo["tag_pady"], font=typo["tag"]).pack(side="left", padx=(0, 3))
 
+        header_right.pack(side="right", padx=(8, 0), anchor="n")
+        header_left.pack(side="left", fill="both", expand=True)
+
+        # 漫画描述（通栏，单独一行）
         if detail.description:
             desc = detail.description[:300] + "..." if len(detail.description) > 300 else detail.description
-            Label(header_left, text=desc, wraplength=560, justify="left", bg=COLORS["card_bg"],
-                  fg=COLORS["text_secondary"], font=("Microsoft YaHei UI", 9)).pack(anchor="w", pady=(4, 0))
+            desc_frame = Frame(header_frame, bg=COLORS["card_bg"])
+            desc_frame.pack(fill="x", pady=(typo["header_pady"], 0))
+            Label(desc_frame, text=desc, wraplength=desc_wrap, justify="left", bg=COLORS["card_bg"],
+                  fg=COLORS["text_secondary"], font=typo["desc"]).pack(anchor="w", fill="x")
 
-        # 章节列表区域（固定最小宽度）
-        chapter_section = Frame(inner, bg=COLORS["card_bg"], padx=20, pady=16)
-        chapter_section.pack(padx=20, pady=(12, 16), anchor="center")
-        Frame(chapter_section, bg=COLORS["card_bg"], height=0, width=DETAIL_MIN_WIDTH).pack(fill="x")
+        # 章节列表区域（随内容区宽度自适应）
+        chapter_section = Frame(inner, bg=COLORS["card_bg"], padx=typo["section_padx"], pady=typo["header_pady"])
+        chapter_section.pack(padx=typo["frame_padx"], pady=(10, typo["frame_padx"]), fill="x")
 
         # 标题 + 下载操作栏
         ch_header = Frame(chapter_section, bg=COLORS["card_bg"])
-        ch_header.pack(fill="x", pady=(0, 12))
+        ch_header.pack(fill="x", pady=(0, 10))
         Label(ch_header, text=f"章节列表 (共{len(detail.chapters)}话)",
-              font=("Microsoft YaHei UI", 12, "bold"), bg=COLORS["card_bg"], fg=COLORS["text"]).pack(side="left")
+              font=typo["chapter"], bg=COLORS["card_bg"], fg=COLORS["text"]).pack(side="left")
 
         # 下载操作按钮容器
         self._dm_container = Frame(ch_header, bg=COLORS["card_bg"])
@@ -1292,7 +1712,8 @@ class MainWindow:
         # 章节按钮网格（直接使用 detail.chapters 顺序，各 spider 已保证从新到旧）
         ch_grid = Frame(chapter_section, bg=COLORS["card_bg"])
         ch_grid.pack(fill="x")
-        ch_cols = 5
+        ch_cols, btn_width = self._calc_chapter_layout(content_width)
+        ch_font = self._chapter_btn_font(btn_width)
         for idx, ch in enumerate(detail.chapters):
             r, c = idx // ch_cols, idx % ch_cols
             is_downloaded = self._data_saver.chapter_exists(detail.source, detail.title, ch.title)
@@ -1305,11 +1726,12 @@ class MainWindow:
             else:
                 btn_bg, btn_fg, btn_hover = COLORS["chapter_btn"], COLORS["text"], COLORS["chapter_btn_hover"]
             btn = RoundedButton(
-                ch_grid, text=ch.title,
+                ch_grid, text=self._format_chapter_btn_text(ch.title, btn_width),
                 command=lambda i=idx: self._on_chapter_click(i, detail),
-                width=140, height=32, radius=6, bg=btn_bg, fg=btn_fg,
-                hover_bg=btn_hover, font=("Microsoft YaHei UI", 9))
-            btn.grid(row=r, column=c, padx=4, pady=4, sticky="ew")
+                width=btn_width, height=32, radius=6, bg=btn_bg, fg=btn_fg,
+                hover_bg=btn_hover, font=ch_font)
+            btn._full_title = ch.title
+            btn.grid(row=r, column=c, padx=CHAPTER_CELL_GAP // 2, pady=4, sticky="ew")
             self._chapter_card_refs[idx] = btn
         for c in range(ch_cols):
             ch_grid.grid_columnconfigure(c, weight=1)
@@ -1494,13 +1916,9 @@ class MainWindow:
                       bg=COLORS["tag_bg"], fg=COLORS["text"], hover_bg=COLORS["chapter_btn_hover"],
                       font=("Microsoft YaHei UI", 9)).pack(side="left")
 
-        # Canvas
+        # Canvas（隐藏滚动条，使用鼠标滚轮滚动）
         self._reader_canvas = Canvas(self._content, highlightthickness=0, bg=COLORS["bg"])
-        reader_scroll = Scrollbar(self._content, command=self._reader_canvas.yview)
-        self._style_scrollbar(reader_scroll)
-        self._reader_canvas.configure(yscrollcommand=reader_scroll.set)
-        self._reader_canvas.pack(side="left", fill="both", expand=True)
-        reader_scroll.pack(side="right", fill="y")
+        self._reader_canvas.pack(fill="both", expand=True)
         self._reader_canvas.bind("<Configure>", self._on_vs_configure)
         self._reader_canvas.bind_all("<MouseWheel>", self._on_vs_scroll)
 
@@ -1975,12 +2393,15 @@ class MainWindow:
     def _process_cover_results(self) -> None:
         try:
             while True:
-                comic_id, data, label = self._cover_queue.get_nowait()
+                comic_id, data, label, card_w, card_h = self._cover_queue.get_nowait()
                 try:
                     img = Image.open(BytesIO(data))
-                    img.thumbnail((CARD_WIDTH - 10, 200), Image.LANCZOS)
+                    img = self._resize_cover_image(img, card_w, card_h)
                     photo = ImageTk.PhotoImage(img)
-                    self._cover_cache[comic_id] = photo
+                    cache_key = f"{comic_id}_{card_w}x{card_h}"
+                    self._cover_cache[cache_key] = photo
+                    if card_w >= CARD_WIDTH - 10:
+                        self._cover_cache[comic_id] = photo
                     if label.winfo_exists():
                         self._root.after_idle(lambda l=label, p=photo: (
                             l.config(image=p, text=""),
@@ -1995,12 +2416,9 @@ class MainWindow:
     # ==================== 通用工具 ====================
 
     def _make_scrollable_canvas(self, parent: Frame) -> Tuple[Canvas, Frame, int]:
+        """创建可滚动的 Canvas 容器（隐藏滚动条，使用鼠标滚轮）"""
         canvas = Canvas(parent, bg=COLORS["bg"], highlightthickness=0)
-        scrollbar = Scrollbar(parent, orient="vertical", command=canvas.yview)
-        self._style_scrollbar(scrollbar)
-        canvas.configure(yscrollcommand=scrollbar.set)
-        canvas.pack(side="left", fill="both", expand=True)
-        scrollbar.pack(side="right", fill="y")
+        canvas.pack(fill="both", expand=True)
         inner = Frame(canvas, bg=COLORS["bg"])
         inner_id = canvas.create_window((0, 0), window=inner, anchor="n")
         inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
@@ -2021,19 +2439,6 @@ class MainWindow:
                 pass
         canvas.bind_all("<MouseWheel>", _on_wheel)
         return canvas, inner, inner_id
-
-    def _style_scrollbar(self, scrollbar: Scrollbar) -> None:
-        try:
-            scrollbar.configure(
-                bg=COLORS["chapter_btn"],
-                activebackground=COLORS["chapter_btn_hover"],
-                troughcolor=COLORS["bg"],
-                highlightbackground=COLORS["border"],
-                relief="flat",
-                bd=0,
-            )
-        except Exception:
-            pass
 
     def run(self) -> None:
         self._root.mainloop()
