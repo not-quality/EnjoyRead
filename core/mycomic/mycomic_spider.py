@@ -17,15 +17,17 @@ class MycomicSpider(BaseSpider):
     """mycomic.com 漫画源爬虫"""
 
     BASE_URL: str = "https://mycomic.com"
+    IMPERSONATE: str = "safari18_0"
 
     def __init__(self, timeout: int = 15, retry: int = 3, user_agent: str = "") -> None:
         self._timeout: int = timeout
         self._retry: int = retry
         self._parser: MycomicParser = MycomicParser()
+        self._session = requests.Session(impersonate=self.IMPERSONATE)
         self._ua: str = user_agent or (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) "
-            "Chrome/120.0.0.0 Safari/537.36"
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            "AppleWebKit/605.1.15 (KHTML, like Gecko) "
+            "Version/18.0 Safari/605.1.15"
         )
 
     @property
@@ -75,7 +77,7 @@ class MycomicSpider(BaseSpider):
         return self._parser.parse_chapter_images(html, comic_title, chapter_title)
 
     def _fetch(self, url: str, params: dict | None = None) -> str:
-        """发送GET请求获取HTML，使用curl_cffi绕过Cloudflare
+        """发送GET请求获取HTML，使用 Safari 指纹绕过 Cloudflare
 
         Args:
             url: 请求URL
@@ -86,16 +88,22 @@ class MycomicSpider(BaseSpider):
         """
         for attempt in range(self._retry):
             try:
-                resp = requests.get(
-                    url, params=params, impersonate="chrome136",
+                if attempt == 0 and url != self.BASE_URL + "/":
+                    # 先访问首页建立会话，降低 Managed Challenge 触发概率。
+                    self._session.get(
+                        self.BASE_URL + "/",
+                        timeout=self._timeout,
+                        headers=self._headers(referer=None),
+                    )
+                resp = self._session.get(
+                    url,
+                    params=params,
                     timeout=self._timeout,
-                    headers={
-                        "User-Agent": self._ua,
-                        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-                    },
+                    headers=self._headers(referer=self.BASE_URL + "/"),
                 )
                 resp.raise_for_status()
+                if b"just a moment" in resp.content.lower():
+                    raise requests.RequestsError("Cloudflare challenge page")
                 resp.encoding = "utf-8"
                 return resp.text
             except requests.RequestsError as e:
@@ -103,3 +111,14 @@ class MycomicSpider(BaseSpider):
                 if attempt == self._retry - 1:
                     raise e
         raise RuntimeError("unreachable")
+
+    def _headers(self, referer: str | None = None) -> dict[str, str]:
+        """构造 mycomic 通用请求头"""
+        headers: dict[str, str] = {
+            "User-Agent": self._ua,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        }
+        if referer:
+            headers["Referer"] = referer
+        return headers
