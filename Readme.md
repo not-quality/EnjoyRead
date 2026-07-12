@@ -28,6 +28,7 @@ EnjoyRead 是一个多源漫画爬虫阅读器，支持从多个漫画网站获�
 EnjoyRead/
 ├── start.py                    # 项目配置与程序入口
 ├── Readme.md                   # 项目文档
+├── requirements.txt            # 第三方依赖清单 (pip 一键安装)
 │
 ├── data/                       # 下载数据目录 (.gitignore)
 │   └── {source_name}/          # 按来源分目录
@@ -363,13 +364,46 @@ DOWNLOAD_CONCURRENCY = 4    # 下载并发数
 
 ---
 
+## 环境要求
+
+- **Python** 3.10 或更高版本（需自带 `tkinter`，Windows 官方安装包默认包含）
+- 网络可访问 PyPI（或配置国内镜像源）
+
+## 依赖说明
+
+项目使用的第三方库如下，完整清单见 [`requirements.txt`](requirements.txt)：
+
+| PyPI 包 | 导入名 | 用途 | 必需 |
+|---------|--------|------|------|
+| `requests` | `requests` | HTTP 请求（Komiic、MANGABZ 等） | 是 |
+| `curl_cffi` | `curl_cffi` | 模拟浏览器 TLS 指纹，绕过 Cloudflare（MYCOMIC、包子漫画等） | 是 |
+| `beautifulsoup4` | `bs4` | SSR 站点 HTML 解析 | 是 |
+| `pillow` | `PIL` | GUI 封面/章节图片加载与显示 | 是 |
+| `pycryptodome` | `Crypto` | 拷贝漫画 AES-CBC 密文解密 | 是 |
+| `zhconv` | `zhconv` | WEBTOON 搜索时简体→繁体转换 | 否 |
+
+以下为 **Python 标准库**，无需额外安装：`tkinter`（GUI）、`asyncio`、`threading`、`dataclasses`、`json`、`logging` 等。
+
+> `zhconv` 未安装时 WEBTOON 搜索会跳过简繁转换并输出警告，不影响其他功能。
+
+### 安装依赖
+
+```bash
+cd EnjoyRead
+pip install -r requirements.txt
+```
+
+国内网络较慢时可加镜像：
+
+```bash
+pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+```
+
+---
+
 ## 使用方式
 
-1. 安装依赖：
-   ```bash
-   pip install requests curl_cffi beautifulsoup4 pillow pycryptodome zhconv
-   ```
-   > `zhconv` 仅 WEBTOON 简繁搜索需要，未安装时会跳过转换并输出警告。
+1. 按上文安装依赖
 
 2. 运行：`python start.py`
 

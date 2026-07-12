@@ -1,0 +1,9 @@
+# EnjoyRead 第三方依赖
+# 安装: pip install -r requirements.txt
+
+requests>=2.32.0          # HTTP 请求 (Komiic、MANGABZ)
+curl_cffi>=0.13.0         # 绕过 Cloudflare / TLS 指纹 (多数漫画源)
+beautifulsoup4>=4.14.0    # HTML 解析 (SSR 站点)
+pillow>=10.0.0            # GUI 图片加载与显示
+pycryptodome>=3.20.0      # 拷贝漫画 AES-CBC 解密
+zhconv>=1.4.0             # WEBTOON 简体→繁体搜索 (可选，未装时跳过转换)
