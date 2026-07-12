@@ -3,6 +3,10 @@ __pycache__/
 *.pyo
 .venv/
 venv/
+.venv-pack/
+build/
+dist/
+*.spec.bak
 .env
 .idea/
 .vscode/

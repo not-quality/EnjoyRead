@@ -2,7 +2,7 @@
 
 ## 项目概述
 
-EnjoyRead 是一个多源漫画爬虫阅读器，支持从多个漫画网站获取数据并在线浏览，支持多选下载章节漫画图片到本地。
+EnjoyRead 是一个多源免费漫画爬虫阅读器，支持从多个漫画网站获取数据并在线浏览，支持多选下载章节漫画图片到本地。
 
 已接入数据源：
 
@@ -39,9 +39,8 @@ EnjoyRead/
 │           └── {chapter}/      # 章节目录 (含 JPG/PNG/WebP 图片)
 │
 ├── resource/                   # 资源目录 (.gitignore)
-│   ├── cookie/                 # Cookie 持久化存储
-│   │   └── cookies.json        # 各网站 Cookie 数据
-│   └── debug/                  # 调试抓包/HTML 样本 (开发用)
+│   └── cookie/                 # Cookie 持久化存储
+│       └── cookies.json        # 各网站 Cookie 数据
 │
 ├── store/                      # 存储层
 │   ├── __init__.py
@@ -428,3 +427,6 @@ pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
 5. 如需密文/签名解密，在 `libs/{source}/` 下添加解码模块
 6. 在 `ui/main_window.py` 的 `_setup_spiders` 中注册新爬虫
 7. 在 `start.py` 的 `SOURCES` 中添加新源配置
+
+## 学习声明
+本仓库的所有内容仅供学习和参考之用，禁止用于商业用途。任何人或组织不得将本仓库的内容用于非法用途或侵犯他人合法权益。本仓库所涉及的爬虫技术仅用于学习和研究，不得用于对其他平台进行大规模爬虫或其他非法行为。对于因使用本仓库内容而引起的任何法律责任，本仓库不承担任何责任。使用本仓库的内容即表示您同意本免责声明的所有条款和条件。

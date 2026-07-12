@@ -998,27 +998,32 @@ class MainWindow:
               justify="left").pack(side="left", fill="x", expand=True)
 
     def _on_nav_config(self) -> None:
+        """跳转到 Cookie 配置页面"""
         if self._current_page == "config":
             return
         self._current_page = "config"
         self._set_nav_active("config")
+        self._show_config_view()
+
+    def _show_config_view(self) -> None:
+        """渲染 Cookie 配置页面（可滚轮滚动）"""
         self._clear_content()
 
-        Label(self._content, text="Cookie 管理", font=("Microsoft YaHei UI", 16, "bold"),
-              bg=COLORS["bg"], fg=COLORS["text"]).pack(pady=(40, 4))
-        Label(self._content, text="粘贴浏览器中的完整 Cookie 字符串", font=("Microsoft YaHei UI", 11),
-              bg=COLORS["bg"], fg=COLORS["text_secondary"]).pack(pady=(0, 20))
+        header: Frame = Frame(self._content, bg=COLORS["bg"])
+        header.pack(fill="x", padx=40, pady=(32, 8))
+        Label(header, text="Cookie 管理", font=("Microsoft YaHei UI", 16, "bold"),
+              bg=COLORS["bg"], fg=COLORS["text"]).pack(anchor="w")
+        Label(header, text="粘贴浏览器中的完整 Cookie 字符串", font=("Microsoft YaHei UI", 11),
+              bg=COLORS["bg"], fg=COLORS["text_secondary"]).pack(anchor="w", pady=(4, 0))
 
+        canvas, inner, _inner_id = self._make_scrollable_canvas(self._content)
+        self._config_cookie_entries: Dict[str, Entry] = {}
         cookies_data = self._cookie_manager.all_cookies()
-        if cookies_data:
-            for source, info in cookies_data.items():
-                self._build_cookie_row(source, info)
-        else:
-            Label(self._content, text="暂无 cookie 配置", font=("Microsoft YaHei UI", 11),
-                  bg=COLORS["bg"], fg=COLORS["text_secondary"]).pack(pady=20)
+        for source, info in cookies_data.items():
+            self._build_cookie_row(inner, source, info)
 
-    def _build_cookie_row(self, source: str, info: dict) -> None:
-        row = Frame(self._content, bg=COLORS["card_bg"], padx=16, pady=12)
+    def _build_cookie_row(self, parent: Frame, source: str, info: dict) -> None:
+        row = Frame(parent, bg=COLORS["card_bg"], padx=16, pady=12)
         row.pack(fill="x", padx=40, pady=(0, 12))
 
         name = info.get("name", source)
@@ -1048,27 +1053,29 @@ class MainWindow:
         entry_inner = Frame(entry_frame, bg=COLORS["card_bg"])
         entry_inner.pack(fill="both", expand=True)
 
-        self._config_cookie_entry = Entry(entry_inner, width=50, relief="flat",
-                                          font=("Microsoft YaHei UI", 9),
-                                          bg=COLORS["card_bg"], fg=COLORS["text"],
-                                          insertbackground=COLORS["text"])
-        self._config_cookie_entry.pack(padx=8, pady=4)
+        cookie_entry = Entry(entry_inner, width=50, relief="flat",
+                             font=("Microsoft YaHei UI", 9),
+                             bg=COLORS["card_bg"], fg=COLORS["text"],
+                             insertbackground=COLORS["text"])
+        cookie_entry.pack(padx=8, pady=4)
         if cookie_val:
-            self._config_cookie_entry.insert(0, cookie_val)
+            cookie_entry.insert(0, cookie_val)
+        self._config_cookie_entries[source] = cookie_entry
 
         RoundedButton(right, text="保存", command=lambda s=source: self._on_save_cookie(s),
                       width=56, height=28, radius=6, bg=COLORS["accent"], fg="#FFFFFF",
                       hover_bg=COLORS["accent_hover"], font=("Microsoft YaHei UI", 9)).pack(side="left")
 
     def _on_save_cookie(self, source: str) -> None:
-        cookie = self._config_cookie_entry.get().strip()
+        entry = self._config_cookie_entries.get(source)
+        cookie = entry.get().strip() if entry else ""
         if cookie:
             self._cookie_manager.set_cookie(source, cookie)
             messagebox.showinfo("成功", f"{source} cookie 已保存")
         else:
             self._cookie_manager.clear_cookie(source)
             messagebox.showinfo("成功", f"{source} cookie 已清空")
-        self._on_nav_config()
+        self._show_config_view()
 
     def _on_back(self) -> None:
         if self._current_view == "reader":

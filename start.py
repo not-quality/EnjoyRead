@@ -4,7 +4,16 @@ import logging
 import sys
 import os
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+def _resolve_project_dir() -> str:
+    """解析项目根目录：开发时用源码目录，PyInstaller 打包后用 exe 所在目录。"""
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(sys.executable)
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+if not getattr(sys, "frozen", False):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 logging.basicConfig(
     level=logging.INFO,                                             # 日志级别: DEBUG / INFO / WARNING / ERROR
@@ -13,7 +22,7 @@ logging.basicConfig(
 )
 
 # --- 项目根目录 ---
-PROJECT_DIR: str = os.path.dirname(os.path.abspath(__file__))       # 项目根目录绝对路径
+PROJECT_DIR: str = _resolve_project_dir()                           # 项目根目录绝对路径
 
 # --- 数据源配置 ---
 SOURCES: dict = {
@@ -84,6 +93,10 @@ DATA_DIR: str = os.path.join(PROJECT_DIR, "data")               # 下载数据�
 RESOURCE_DIR: str = os.path.join(PROJECT_DIR, "resource")       # 资源目录
 COOKIE_DIR: str = os.path.join(RESOURCE_DIR, "cookie")          # Cookie 持久化存储目录
 CACHE_DIR: str = os.path.join(RESOURCE_DIR, "cache")            # 用户偏好缓存目录
+
+# 首次启动自动创建可写目录（打包后 data/resource 与 exe 同级）
+for _dir in (DATA_DIR, COOKIE_DIR, CACHE_DIR):
+    os.makedirs(_dir, exist_ok=True)
 
 # --- 请求配置 ---
 REQUEST_TIMEOUT: int = 15               # HTTP 请求超时时间 (秒)
